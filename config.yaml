@@ -21,11 +21,10 @@ sources:
   # jobs.lever.co/<token>, jobs.ashbyhq.com/<token>. A wrong token shows up under
   # "sources needing attention" on the dashboard; fix or delete it.
   greenhouse:
-    tenstorrentuniversity: Tenstorrent   # verified
-    anduril: Anduril
+    tenstorrentuniversity: Tenstorrent
+    andurilindustries: Anduril
     spacex: SpaceX
-    cerebrassystems: Cerebras
-    sifive: SiFive
+    earlytalentcerebras: Cerebras
     asteralabs: Astera Labs
     lightmatter: Lightmatter
     neuralink: Neuralink
