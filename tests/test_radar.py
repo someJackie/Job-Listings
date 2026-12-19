@@ -1,18 +1,26 @@
 """Offline tests: python tests/test_radar.py"""
 import sys, yaml
+from datetime import date, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import radar
 
+radar.PAUSE = 0
+TODAY = "2026-12-19"
+radar._today = lambda: date.fromisoformat(TODAY)
+def ago(n): return (date.fromisoformat(TODAY) - timedelta(days=n)).isoformat()
 cfg = yaml.safe_load((radar.ROOT / "config.yaml").read_text())
+cfg["sources"]["greenhouse"] = {"tt": "Tenstorrent"}
 cfg["sources"]["lever"] = {"acme": "Acme"}
 cfg["sources"]["ashby"] = {"zeta": "Zeta"}
+cfg["sources"]["workday"] = {"NVIDIA": {"host": "nvidia.wd5.myworkdayjobs.com", "site": "Site"}}
 
+def epoch(n): return int((date.fromisoformat(ago(n)).toordinal() - date(1970, 1, 1).toordinal()) * 86400)
 def S(title, **kw):
-    d = dict(id=title, url="https://x.com/" + title.replace(" ", "-"), company="Co", title=title,
+    d = dict(id=title, url="https://x.com/" + title.replace(" ", "-"), company_name="Co", title=title,
              active=True, is_visible=True, locations=["Austin, TX"], terms=["Summer 2027"],
-             degrees=["Bachelor's"], category="Hardware Engineering", date_posted=1790000000)
-    d["company_name"] = d.pop("company"); d.update(kw); return d
+             degrees=["Bachelor's"], category="Hardware Engineering", date_posted=epoch(5))
+    d.update(kw); return d
 
 SIMPLIFY = [
     S("ASIC Design Intern"), S("Physical Design Intern"), S("Hardware Engineering Intern"),
@@ -20,15 +28,20 @@ SIMPLIFY = [
     S("RTL Design Intern", terms=["Summer 2026"]), S("FPGA Intern", degrees=["PhD"]),
     S("Digital Design Intern", active=False), S("Senior ASIC Design Intern"),
     S("Digital Design Intern Overseas", locations=["Bangalore, India"]),
-    S("CPU Design Intern", locations=["Indianapolis, IN"], url="https://boards.greenhouse.io/tt/jobs/1?utm_source=x"),
+    S("CPU Design Intern", url="https://boards.greenhouse.io/tt/jobs/1?utm_source=x"),
+    S("Old ASIC Intern", date_posted=epoch(45)),                       # older than 30 days
+    S("Logic Design Intern", url="https://jobs.lever.co/acme/zz"),      # links to a Lever board
+    S("FPGA Design Intern", url="https://newco.wd1.myworkdayjobs.com/en-US/Careers/job/x/y_1"),
+    S("RTL Intern Brandnew", url="https://job-boards.greenhouse.io/autoco/jobs/9"),   # auto-discovered, board 404s
+    S("Verification Intern", url="https://careers.example.com/job/77"),   # plain page, needs enrichment
 ]
 GH = {"jobs": [
     {"id": 1, "title": "CPU Design Intern", "absolute_url": "https://job-boards.greenhouse.io/tt/jobs/1",
-     "location": {"name": "Austin, TX"}, "updated_at": "2026-12-01T10:00:00-05:00",
-     "content": "&lt;p&gt;Design a RISC-V CPU in SystemVerilog &amp;amp; verify with testbenches. Python.&lt;/p&gt;",
+     "location": {"name": "Austin, TX"}, "first_published": ago(3) + "T10:00:00-05:00",
+     "content": "&lt;p&gt;Design a RISC-V CPU in SystemVerilog &amp;amp; verify with testbenches.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;/ul&gt;",
      "departments": [{"name": "Silicon"}]},
     {"id": 2, "title": "Design Verification Engineer Intern", "absolute_url": "https://job-boards.greenhouse.io/tt/jobs/2",
-     "location": {"name": "Boston, MA"}, "updated_at": "2026-12-02",
+     "location": {"name": "Boston, MA"}, "updated_at": ago(2),
      "content": "UVM, formal verification, Perl and Tcl scripting, SystemVerilog, AXI and PCIe."},
     {"id": 3, "title": "Hardware Intern", "absolute_url": "https://job-boards.greenhouse.io/tt/jobs/3",
      "location": {"name": "Toronto, Ontario, Canada"}, "content": "FPGA RTL"},
@@ -36,63 +49,128 @@ GH = {"jobs": [
      "location": {"name": "Austin, TX"}, "content": "FPGA"},
     {"id": 5, "title": "Business Intern", "absolute_url": "https://job-boards.greenhouse.io/tt/jobs/5",
      "location": {"name": "Austin, TX"}, "content": "Spreadsheets. Graduating Spring 2028 is fine."},
+    {"id": 6, "title": "Stale RTL Intern", "absolute_url": "https://job-boards.greenhouse.io/tt/jobs/6",
+     "location": {"name": "Austin, TX"}, "updated_at": ago(90), "content": "RTL"},
 ]}
 LEVER = [{"id": "l1", "text": "ASIC Engineer", "hostedUrl": "https://jobs.lever.co/acme/l1",
-          "applyUrl": "https://jobs.lever.co/acme/l1/apply", "createdAt": 1790000000000,
+          "applyUrl": "https://jobs.lever.co/acme/l1/apply", "createdAt": epoch(4) * 1000,
           "categories": {"location": "Austin, TX", "commitment": "Intern", "team": "Silicon"},
-          "descriptionPlain": "Write RTL in Verilog.", "lists": [{"text": "Req", "content": "<li>FPGA</li>"}]}]
+          "descriptionPlain": "Write RTL in Verilog.", "lists": [{"text": "Req", "content": "<li>FPGA</li>"}]},
+         {"id": "zz", "text": "Logic Design Intern", "hostedUrl": "https://jobs.lever.co/acme/zz",
+          "createdAt": epoch(6) * 1000, "categories": {"location": "Austin, TX", "commitment": "Intern"},
+          "descriptionPlain": "RTL design with Verilog and FPGA prototyping."}]
 ASHBY = {"jobs": [{"id": "a1", "title": "Digital Logic Engineer", "employmentType": "Intern", "isListed": True,
                    "jobUrl": "https://jobs.ashbyhq.com/zeta/a1", "applyUrl": "https://jobs.ashbyhq.com/zeta/a1/application",
                    "location": "Remote", "secondaryLocations": [{"location": "NYC"}], "descriptionPlain": "RTL design",
-                   "publishedAt": "2026-12-05T00:00:00.000+00:00"},
+                   "publishedAt": ago(5) + "T00:00:00.000+00:00"},
                   {"id": "a2", "title": "Hidden Intern ASIC", "employmentType": "Intern", "isListed": False,
                    "jobUrl": "https://jobs.ashbyhq.com/zeta/a2", "location": "Remote"}]}
-ROUTES = {"listings.json": SIMPLIFY, "boards/tenstorrentuniversity": GH, "api.lever.co/v0/postings/acme": LEVER,
-          "job-board/zeta": ASHBY}
-def fake(url, params=None):
+def wd_post(i, title, posted): return {"title": title, "externalPath": f"/job/US-CA/{i}", "locationsText": "US, CA, Santa Clara", "postedOn": posted}
+WD_LIST = [wd_post(1, "NVIDIA 2027 Internships: Hardware ASIC Design", "Posted 3 Days Ago"),
+           wd_post(2, "NVIDIA 2027 Internships: Ph.D. Research Hardware", "Posted Today"),
+           wd_post(3, "Digital Design Intern", "Posted 30+ Days Ago"),
+           wd_post(4, "NVIDIA 2027 Internships: Hardware Physical Design / VLSI", "Posted Yesterday")]
+WD_DETAIL = {"jobPostingInfo": {"jobDescription": "<p>RTL Design and HDL, Verilog</p><ul><li>Synthesis</li></ul>"}}
+HTML = '<html><script type="application/ld+json">{"@context":"x","@graph":[{"@type":"JobPosting","description":"&lt;p&gt;Write SystemVerilog testbenches and UVM.&lt;/p&gt;"}]}</script></html>'
+
+ROUTES = {"listings.json": SIMPLIFY, "boards/tt/jobs": GH, "api.lever.co/v0/postings/acme": LEVER, "job-board/zeta": ASHBY,
+          "nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/Site/jobs": {"jobPostings": WD_LIST},
+          "wday/cxs/nvidia/Site/job/": WD_DETAIL,
+          "newco.wd1": {"jobPostings": [wd_post(9, "Logic Design Intern", "Posted Today")]}}
+calls = []
+def fake(url, params=None, headers=None, body=None):
+    calls.append(url)
     for k, v in ROUTES.items():
         if k in url:
             if isinstance(v, Exception): raise v
+            if isinstance(v, dict) and "jobPostings" in v and body and body["offset"] > 0: return {"jobPostings": []}
             return v
     raise LookupError("404")
 radar.get_json = fake
+class Resp:
+    def __init__(s, text, code=200): s.text, s.status_code, s.headers = text, code, {"content-type": "text/html; charset=utf-8"}
+pages = {"careers.example.com/job/77": HTML}
+def fake_get(url, **kw):
+    for k, v in pages.items():
+        if k in url: return Resp(v)
+    return Resp("nope", 404)
+radar.requests.get = fake_get
 
 def titles(d, tier): return {j["title"] for j in d["jobs"] if j["tier"] == tier}
-
-d = radar.run(cfg, [], {}, "2026-12-19")
+d, descs = radar.run(cfg, [], {}, TODAY)
 by = {j["title"]: j for j in d["jobs"]}
-assert titles(d, "strong") >= {"ASIC Design Intern", "CPU Design Intern", "ASIC Engineer", "Digital Logic Engineer"}, titles(d, "strong")
-assert "Physical Design Intern" in titles(d, "stretch")
-assert by["Design Verification Engineer Intern"]["tier"] == "stretch"
+tier = {t: j["tier"] for t, j in by.items()}
+
+# --- classification ---
+assert tier["ASIC Design Intern"] == tier["CPU Design Intern"] == tier["ASIC Engineer"] == tier["Digital Logic Engineer"] == "strong", tier
+assert tier["Physical Design Intern"] == "stretch" and tier["Design Verification Engineer Intern"] == "stretch"
 assert {"UVM", "Tcl/Perl scripting"} <= set(by["Design Verification Engineer Intern"]["gaps"])
-assert "Hardware Engineering Intern" in titles(d, "adjacent")
+assert tier["Hardware Engineering Intern"] == "adjacent"
+# --- exclusions ---
 for gone in ["Software Engineer Intern", "Marketing Intern", "RTL Design Intern", "FPGA Intern", "Digital Design Intern",
-             "Senior ASIC Design Intern", "Digital Design Intern Overseas", "Hardware Intern",
-             "FPGA Engineer Intern, Summer 2026", "Business Intern", "Hidden Intern ASIC"]:
+             "Senior ASIC Design Intern", "Digital Design Intern Overseas", "Hardware Intern", "Old ASIC Intern",
+             "FPGA Engineer Intern, Summer 2026", "Business Intern", "Hidden Intern ASIC", "Stale RTL Intern",
+             "NVIDIA 2027 Internships: Ph.D. Research Hardware"]:
     assert gone not in by, gone
-assert sum(j["title"] == "CPU Design Intern" for j in d["jobs"]) == 1          # cross-source dedupe
-assert by["CPU Design Intern"]["source"].startswith("greenhouse")             # description-bearing copy wins
+# --- 30-day window (dated by source date) ---
+assert all((j["posted"] or j["first_seen"]) >= ago(30) for j in d["jobs"])
+# --- dedupe: simplify copy and greenhouse copy of the same job ---
+assert sum(j["title"] == "CPU Design Intern" for j in d["jobs"]) == 1 and by["CPU Design Intern"]["source"].startswith("greenhouse")
 assert by["ASIC Engineer"]["url"].endswith("/apply") and by["Digital Logic Engineer"]["url"].endswith("/application")
-assert by["ASIC Design Intern"]["first_seen"] <= "2026-12-19"
-failed = {s["key"] for s in d["sources"] if not s["ok"]}
-assert "greenhouse:anduril" in failed and "simplify" not in failed
-# Indiana must not be treated as India
-assert radar.keep(radar.mk("s","Co","CPU Design Intern","https://a.b/1",["Indianapolis, IN"],intern=True), cfg)
-assert not radar.keep(radar.mk("s","Co","CPU Design Intern","https://a.b/1",["Hyderabad, India"],intern=True), cfg)
-# carry-forward when a source fails, and first_seen is preserved
+# --- Workday: titles 'Internships:' accepted, relative dates parsed, descriptions fetched ---
+assert tier["NVIDIA 2027 Internships: Hardware ASIC Design"] == "strong"
+assert tier["NVIDIA 2027 Internships: Hardware Physical Design / VLSI"] == "stretch"
+assert by["NVIDIA 2027 Internships: Hardware ASIC Design"]["posted"] == ago(3)
+assert radar.rel_day("Posted 30+ Days Ago") == ago(31) and radar.rel_day("Posted 5 Days Ago") == ago(5)
+wid = by["NVIDIA 2027 Internships: Hardware ASIC Design"]["id"]
+assert "- Synthesis" in descs[wid]["d"] and "RTL Design and HDL, Verilog" in descs[wid]["d"]
+# --- discovery: boards linked from relevant listings are read; unreadable ones are marked auto ---
+st = {s["key"]: s for s in d["sources"]}
+assert st["lever:acme"]["ok"] and not st["lever:acme"]["auto"]
+assert "Logic Design Intern" in by and by["Logic Design Intern"]["source"] in ("lever:acme", "workday:newco/Careers")
+assert st["workday:newco/Careers"]["auto"] and st["workday:newco/Careers"]["ok"]
+assert st["greenhouse:autoco"]["auto"] and not st["greenhouse:autoco"]["ok"]
+assert sum(k.lower() == "lever:acme" for k in st) == 1          # configured board is not fetched twice
+assert not any(s["key"].startswith("lever:") and s["auto"] for s in d["sources"])
+# --- enrichment: plain career page read once for a description, then scored with it ---
+v = by["Verification Intern"]; assert v["tier"] == "stretch" and "UVM" in v["gaps"], v
+assert "SystemVerilog testbenches" in descs[v["id"]]["d"]
+# --- descriptions: formatting kept, entities decoded ---
+cid = by["CPU Design Intern"]["id"]
+assert "SystemVerilog & verify" in descs[cid]["d"] and "- Python" in descs[cid]["d"], descs[cid]["d"]
+assert descs[cid]["d"].count("\n") >= 1
+# --- caching: second run must not refetch pages; first_seen preserved; budget-skipped jobs aren't marked tried ---
+n0 = len(calls); fetched = []
+radar.requests.get = lambda url, **kw: (fetched.append(url), fake_get(url))[1]
+d2, descs2 = radar.run(cfg, d["jobs"], {}, ago(-1), descs)
+assert not fetched, fetched
+assert {j["id"]: j["first_seen"] for j in d2["jobs"]}[v["id"]] == v["first_seen"]
+cfg2 = yaml.safe_load(yaml.safe_dump(cfg)); cfg2["enrich"]["max_per_run"] = 0
+d3, descs3 = radar.run(cfg2, [], {}, TODAY)
+assert v["id"] not in descs3                                       # untried, so retried next run
+pages["careers.example.com/job/77"] = None
+radar.requests.get = lambda url, **kw: Resp("", 500)
+d4, descs4 = radar.run(cfg, [], {}, TODAY)
+assert descs4[v["id"]] == {"d": "", "on": TODAY}                    # failed fetch remembered...
+radar.requests.get = lambda url, **kw: (fetched.append(url), fake_get(url))[1]; fetched.clear()
+radar.run(cfg, [], {}, TODAY, descs4); assert not fetched           # ...and not retried for 7 days
+# --- failed feeds: previous jobs carried, expire after carry_days; keys never leak ---
+radar.requests.get = fake_get; pages["careers.example.com/job/77"] = HTML
 prev = d["jobs"]
-ROUTES["boards/tenstorrentuniversity"] = RuntimeError("boom app_key=SECRET123")
-d3 = radar.run(cfg, prev, {}, "2026-12-20")
-assert "CPU Design Intern" in {j["title"] for j in d3["jobs"]}
-assert "SECRET123" not in str(d3)
-ROUTES["boards/tenstorrentuniversity"] = GH
-d4 = radar.run(cfg, prev, {}, "2026-12-21")
-assert {j["id"]: j["first_seen"] for j in d4["jobs"]}[by["ASIC Engineer"]["id"]] == by["ASIC Engineer"]["first_seen"]
-ROUTES["boards/tenstorrentuniversity"] = RuntimeError("down")
-d6 = radar.run(cfg, prev, {}, "2027-01-15")
-assert not any(j["source"].startswith("greenhouse") for j in d6["jobs"])   # carried jobs expire after carry_days
-# Adzuna: keys never leak
-def boom(url, params=None): raise RuntimeError(f"https://api.adzuna.com/x?app_id=AAA&app_key=BBB&what=q")
+ROUTES["boards/tt/jobs"] = RuntimeError("boom app_key=SECRET123")
+d5, _ = radar.run(cfg, prev, {}, ago(-1), descs)
+assert "CPU Design Intern" in {j["title"] for j in d5["jobs"]} and "SECRET123" not in str(d5)
+d6, _ = radar.run(cfg, prev, {}, ago(-30), descs)
+assert not any(j["source"] == "greenhouse:tt" for j in d6["jobs"])
+ROUTES["boards/tt/jobs"] = GH
+# --- filters ---
+assert radar.keep(radar.mk("s", "Co", "CPU Design Intern", "https://a.b/1", ["Indianapolis, IN"], intern=True), cfg)
+assert not radar.keep(radar.mk("s", "Co", "CPU Design Intern", "https://a.b/1", ["Hyderabad, India"], intern=True), cfg)
+for t in ["NVIDIA 2027 Internships: Hardware", "Hardware Co-ops", "ASIC Intern"]:
+    assert radar.rx(cfg["filters"]["intern_title"]).search(t), t
+assert radar.rel_day("Posted Today") == radar.rel_day("posted today") and radar.rel_day("") == ""
+# --- Adzuna: keys never leak ---
+def boom(url, params=None, headers=None, body=None): raise RuntimeError("https://api.adzuna.com/x?app_id=AAA&app_key=BBB&what=q")
 radar.get_json = boom
 jobs, err = radar.adzuna(["q"], "AAA", "BBB"); assert "BBB" not in err and "AAA" not in err, err
 print("all tests passed")

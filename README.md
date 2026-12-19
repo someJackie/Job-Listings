@@ -1,30 +1,47 @@
 # Internship Radar
 
-A personal job board that refreshes itself twice a day. It pulls internship listings from several
-sources, filters and scores them against your profile, and publishes one page where each role has an
-Apply button.
+A personal job board that refreshes itself twice a day. It pulls internship listings from many
+sources, keeps only roles from the last 30 days, scores them against your profile, and publishes one
+page where each role has an Apply button and a full description.
 
 Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, with skills you do not have yet listed as gaps),
 **Hardware and PCB** (fits your resume, lower priority), **Applied**.
+
+## Where listings come from
+- Simplify's Summer 2027 internship list.
+- Company boards on Greenhouse, Lever, Ashby and Workday. The ones listed in `config.yaml` are always read.
+  In addition, any company with a relevant internship has its whole board read automatically (auto-discovery),
+  so coverage grows without you adding anything.
+- Optional: Adzuna job search (free key, see below).
 
 ## One-time setup (about 10 minutes)
 1. On GitHub, create a **public** repository (free GitHub Pages needs a public repo) and upload every file in this folder, keeping the folder structure (including the hidden `.github` folder).
 2. Repo **Settings > Pages**: set **Source** to **GitHub Actions**.
 3. Repo **Settings > Actions > General > Workflow permissions**: choose **Read and write permissions**, then Save.
-4. **Actions** tab > **Update job board** > **Run workflow**. When it turns green, your board is live at `https://<your-username>.github.io/<repo-name>/`.
+4. **Actions** tab > **Update job board** > **Run workflow**. The first run takes longer (10 to 25 minutes) because it reads many boards. When it turns green, your board is live at `https://<your-username>.github.io/<repo-name>/`.
 
-It then updates on its own. Bookmark the page.
+The repo is public, so keep your name, phone, and email out of it. Only skill keywords are in `config.yaml`.
+**Anything you mark as Applied is stored in your browser, not in the repo**, so your application list stays private.
 
-The repo is public, so keep your name, phone, and email out of it. Only skill keywords in `config.yaml` are in there.
+## Updating from an earlier version
+Replace these files in your repo with the new ones: `radar.py`, `config.yaml`, `site/index.html`, `tests/test_radar.py`, `README.md`, `.github/workflows/update.yml`. Then run the workflow once. Roles you already marked as applied are kept.
+
+## Saved descriptions
+Click **Details** on any role to read its description. When you click **Mark applied**, the description is saved
+in your browser along with the role, so it stays readable after the posting closes. On the Applied tab, **Export applied jobs**
+downloads one file with every role and description. Do this now and then as a backup, because browser storage can be cleared
+and does not sync between devices.
 
 ## Tuning
-Everything lives in `config.yaml`: companies to watch, target terms, and which skills count as "on your resume" (`have: true/false`).
-Add a company by finding its board URL (`boards.greenhouse.io/<token>`, `jobs.lever.co/<token>`, `jobs.ashbyhq.com/<token>`) and adding the token.
-The dashboard lists any source that failed, usually a wrong token.
+Everything lives in `config.yaml`: how many days back to look (`max_age_days`), companies to watch, target terms, and which
+skills count as "on your resume" (`have: true/false`).
+To add a company, find its board URL (`boards.greenhouse.io/<token>`, `jobs.lever.co/<token>`, `jobs.ashbyhq.com/<token>`,
+or a Workday address like `https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite`) and add it.
+The dashboard lists sources that failed. Auto-discovered boards that cannot be read are shown separately and need no action.
 
 Optional: a free Adzuna key (developer.adzuna.com) saved as repo secrets `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` adds a general job-search source.
 
 ## Notes
-- "Applied" and "Hide" are saved in your browser only (not synced between devices).
+- Roles that stay open longer than the window disappear from the board. Raise `max_age_days` to see them.
 - If GitHub pauses the schedule after a long quiet period, re-enable it from the Actions tab.
 - Run the offline tests with `pip install -r requirements.txt && python tests/test_radar.py`.

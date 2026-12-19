@@ -1,39 +1,60 @@
 # Internship Radar settings. Edit freely; every change is picked up on the next run.
 
 filters:
+  max_age_days: 30                # only roles posted (or first seen, if undated) in the last N days
   terms: ["Summer 2027"]          # postings that name a different season/year are dropped
-  intern_title: '\b(intern|interns|internship|co-?op|coop|apprentice(ship)?)\b'
+  intern_title: '\b(intern|interns|internships?|co-?ops?|apprentice(ship)?s?)\b'
   exclude_title: '(?<!\w)(senior|sr\.?|staff|principal|manager|director|ph\.?d|master|msc|mba|new grad|new college grad|postdoc|high school)(?!\w)'
   # A job is dropped only if ALL its locations match one of these words.
   exclude_locations: [India, China, Taiwan, Singapore, Japan, Korea, Vietnam, Malaysia, Philippines,
     Israel, Germany, France, Spain, Poland, Netherlands, Ireland, "United Kingdom", UK, Canada,
     Mexico, "Costa Rica", Brazil, Australia, Switzerland, Sweden, Romania, Serbia, Greece, Italy]
 
-carry_days: 7   # keep a company's last-known jobs this long if its feed is temporarily down
+carry_days: 7                     # keep a feed's last-known jobs this long if it is temporarily down
+max_runtime_minutes: 25           # stop starting new feeds after this long (jobs already found are kept)
+
+# Roles with no description (the Simplify list) get their posting page read once, so they can be
+# scored properly and their description saved.
+enrich: {max_per_run: 80, time_budget_seconds: 420, retry_days: 7}
 
 sources:
-  simplify: true   # community + Simplify list of Summer 2027 internships (includes a hardware category)
+  simplify: true   # Simplify's Summer 2027 internship list (includes a hardware category)
   simplify_urls:
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/main/.github/scripts/listings.json
-  # Company career boards. Format:  token: Display Name
+
+  # AUTO-DISCOVERY: whenever a relevant internship links to a Greenhouse, Lever, Ashby or Workday
+  # board, that company's entire board is read too. Boards found this way that cannot be read are
+  # listed separately on the dashboard and need no action.
+  discover: true
+  discover_max_boards: 100
+
+  # Company career boards you want watched no matter what. Format:  token: Display Name
   # The token is the last part of the board URL, e.g. boards.greenhouse.io/<token>,
-  # jobs.lever.co/<token>, jobs.ashbyhq.com/<token>. A wrong token shows up under
-  # "sources needing attention" on the dashboard; fix or delete it.
+  # jobs.lever.co/<token>, jobs.ashbyhq.com/<token>.
   greenhouse:
     tenstorrentuniversity: Tenstorrent
     andurilindustries: Anduril
     spacex: SpaceX
-    earlytalentcerebras: Cerebras
+    asteraearlycareer2026: Astera Labs   # early-career board; the name changes each year
     asteralabs: Astera Labs
     lightmatter: Lightmatter
     neuralink: Neuralink
   lever: {}
   ashby: {}
+  # Workday boards (most large chip companies). host and site come from the careers URL:
+  #   https://<host>/<site>/...   e.g. https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  workday:
+    NVIDIA: {host: nvidia.wd5.myworkdayjobs.com, site: NVIDIAExternalCareerSite}
+    Intel: {host: intel.wd1.myworkdayjobs.com, site: External}
+    Micron: {host: micron.wd1.myworkdayjobs.com, site: External}
+    Marvell: {host: marvell.wd1.myworkdayjobs.com, site: MarvellCareers}
   # Optional: Adzuna job search API (free key at developer.adzuna.com). Add the repo secrets
   # ADZUNA_APP_ID and ADZUNA_APP_KEY to turn this on.
   adzuna_queries: ["FPGA intern", "ASIC design intern", "RTL design intern", "digital design intern",
-    "design verification intern", "silicon engineering intern", "computer architecture intern"]
+    "design verification intern", "silicon engineering intern", "computer architecture intern",
+    "hardware engineering intern", "VLSI intern", "SoC design intern", "logic design intern",
+    "embedded systems intern", "electrical engineering intern", "firmware intern", "chip design co-op"]
 
 scoring:
   min_relevance: 40        # below this a job is not "in your field" (it may still be hardware/PCB)

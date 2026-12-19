@@ -24,7 +24,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .job{display:flex;gap:16px;justify-content:space-between;align-items:flex-start;background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--accent);border-radius:6px;padding:12px 14px}
 .job.stretch{border-left-style:dashed}
 .job.adjacent{border-left:5px dotted var(--mute)}
-.main{min-width:0}
+.main{min-width:0;flex:1 1 auto}
 h3{font-size:1.02rem;margin:0;line-height:1.35}
 .new{font-size:.78rem;font-weight:600;color:var(--new);margin-left:8px}
 .meta{margin:2px 0 0;color:var(--mute);font-size:.92rem}
@@ -34,6 +34,9 @@ h3{font-size:1.02rem;margin:0;line-height:1.35}
 .side{display:flex;flex-direction:column;align-items:stretch;gap:6px;flex:none;min-width:96px}
 .apply{display:block;text-align:center;text-decoration:none;font-weight:600;background:var(--accent);color:var(--on-accent);padding:8px 14px;border-radius:6px}
 .link{font:inherit;font-size:.85rem;background:none;border:0;color:var(--mute);cursor:pointer;padding:2px;text-decoration:underline}
+.desc{white-space:pre-wrap;font:inherit;font-size:.9rem;margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.msg{color:var(--warn);font-size:.9rem;margin:0 0 10px}
+.hint{color:var(--mute);font-size:.9rem;margin:0 0 12px}
 .empty,.err{padding:28px 4px;color:var(--mute)}
 .err{color:var(--warn)}
 details{margin-top:28px;color:var(--mute);font-size:.9rem}
@@ -48,7 +51,10 @@ details{margin-top:28px;color:var(--mute);font-size:.9rem}
   <div class="tabs" id="tabs"></div>
   <input id="q" type="search" placeholder="Search company, title, location, skill" aria-label="Search">
   <select id="sort" aria-label="Sort"><option value="best">Best match first</option><option value="new">Newest first</option></select>
+  <button class="tab" id="export" type="button" hidden>Export applied jobs</button>
 </div>
+<p class="msg" id="msg" hidden></p>
+<p class="hint" id="hint" hidden>Saved in this browser only, with each job description, so you keep it after the posting closes. Use Export to get a backup file.</p>
 <ul id="list"></ul>
 <p class="empty" id="empty" hidden></p>
 <p><button class="link" id="restore" hidden></button></p>
@@ -56,46 +62,73 @@ details{margin-top:28px;color:var(--mute);font-size:.9rem}
 </main>
 <script>
 const TABS=[["strong","Strong fit"],["stretch","Stretch"],["adjacent","Hardware and PCB"],["applied","Applied"]];
-const EMPTY={strong:"No strong-fit roles right now. New listings are checked twice a day.",stretch:"No stretch roles right now.",adjacent:"No hardware or PCB roles right now.",applied:"Roles you mark as applied appear here."};
-const store={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const EMPTY={strong:"No strong-fit roles right now. New listings are checked twice a day.",stretch:"No stretch roles right now.",adjacent:"No hardware or PCB roles right now.",applied:"Roles you mark as applied appear here, with their descriptions."};
+const store={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
 const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a))e.setAttribute(n,v);for(const c of k.flat())if(c!==""&&c!=null)e.append(c);return e};
 const $=id=>document.getElementById(id);
-let data={jobs:[],sources:[]},tab="strong",applied=store.get("applied",{}),hidden=store.get("hidden",{});
+let data={jobs:[],sources:[],generated_at:""},tab="strong",applied=store.get("applied",{}),hidden=store.get("hidden",{}),descs=null;
+const loadDescs=()=>descs?Promise.resolve(descs):fetch("descriptions.json?t="+Date.now()).then(r=>r.ok?r.json():{}).catch(()=>({})).then(d=>(descs=d));
 const safe=u=>/^https?:\/\//i.test(u)?u:"#";
 const ago=iso=>{const m=Math.max(0,(Date.now()-Date.parse(iso))/6e4);return m<90?Math.round(m)+" minutes ago":m<2880?Math.round(m/60)+" hours ago":Math.round(m/1440)+" days ago"};
-const age=d=>(Date.parse(data.generated_at.slice(0,10))-Date.parse(d))/864e5;
+const age=d=>(Date.parse((data.generated_at||new Date().toISOString()).slice(0,10))-Date.parse(d))/864e5;
 const fmt=d=>new Date(d+"T00:00:00Z").toLocaleDateString(undefined,{month:"short",day:"numeric",timeZone:"UTC"});
 const pool=j=>!applied[j.id]&&!hidden[j.id];
+const snap=j=>({id:j.id,company:j.company,title:j.title,url:j.url,locations:j.locations||[],tier:j.tier,have:j.have||[],gaps:j.gaps||[],tags:j.tags||[],posted:j.posted||"",first_seen:j.first_seen||""});
+const msg=t=>{$("msg").hidden=!t;$("msg").textContent=t||""};
 
-function pass(j,q){
-  if(tab==="applied"){if(!applied[j.id])return false}else if(!pool(j)||j.tier!==tab)return false;
-  return !q||[j.company,j.title,...j.locations,...j.tags,...j.have,...j.gaps].join(" ").toLowerCase().includes(q);
+function mdApplied(items){
+  return "# Jobs I applied to\n\n"+items.map(j=>[
+    "## "+j.title+" - "+j.company,
+    "Applied: "+(j.applied_on||"unknown"),
+    "Link: "+j.url,
+    (j.locations||[]).length?"Location: "+j.locations.join("; "):"",
+    "\n"+(j.desc||"(No description was saved for this posting.)")
+  ].filter(Boolean).join("\n")).join("\n\n---\n\n")+"\n";
+}
+function list(q){
+  const src=tab==="applied"?Object.values(applied).sort((a,b)=>(b.applied_on||"").localeCompare(a.applied_on||"")):data.jobs.filter(j=>pool(j)&&j.tier===tab);
+  return src.filter(j=>!q||[j.company,j.title,...(j.locations||[]),...(j.tags||[]),...(j.have||[]),...(j.gaps||[])].join(" ").toLowerCase().includes(q));
 }
 function row(j){
-  const fresh=age(j.first_seen)<=3;
-  const bits=[j.locations.slice(0,3).join("; ")];
-  if(j.first_seen)bits.push("listed "+fmt(j.first_seen));
-  const side=h("div",{class:"side"},
-    h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},"Apply"),
-    h("button",{class:"link",type:"button"},applied[j.id]?"Undo applied":"Mark applied"));
-  side.lastChild.onclick=()=>{applied[j.id]?delete applied[j.id]:applied[j.id]=1;store.set("applied",applied);render()};
-  if(tab!=="applied"){const b=h("button",{class:"link",type:"button"},"Hide");b.onclick=()=>{hidden[j.id]=1;store.set("hidden",hidden);render()};side.append(b)}
+  const fresh=tab!=="applied"&&j.first_seen&&age(j.first_seen)<=3,posted=j.posted||j.first_seen;
+  const bits=[(j.locations||[]).slice(0,3).join("; ")];
+  if(posted)bits.push("posted "+fmt(posted));
+  if(tab==="applied"&&j.applied_on)bits.push("applied "+fmt(j.applied_on));
+  const box=h("pre",{class:"desc",hidden:""});
+  const det=h("button",{class:"link",type:"button"},"Details");
+  det.onclick=async()=>{
+    if(box.hidden){
+      if(!box.textContent){const d=await loadDescs();box.textContent=j.desc||(d[j.id]||{}).d||"No description was available for this posting. Open the posting to read it."}
+      box.hidden=false;det.textContent="Hide details";
+    }else{box.hidden=true;det.textContent="Details"}
+  };
+  const ap=h("button",{class:"link",type:"button"},applied[j.id]?"Undo applied":"Mark applied");
+  ap.onclick=async()=>{
+    if(applied[j.id])delete applied[j.id];
+    else{const d=await loadDescs();applied[j.id]={...snap(j),applied_on:new Date().toISOString().slice(0,10),desc:j.desc||(d[j.id]||{}).d||""}}
+    msg(store.set("applied",applied)?"":"Your browser would not save this (storage full or blocked). Use Export on the Applied tab to keep a copy.");
+    render();
+  };
+  const side=h("div",{class:"side"},h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},"Apply"),ap,det);
+  if(tab!=="applied"){const x=h("button",{class:"link",type:"button"},"Hide");x.onclick=()=>{hidden[j.id]=1;store.set("hidden",hidden);render()};side.append(x)}
   return h("li",{class:"job "+j.tier},
     h("div",{class:"main"},
       h("h3",{},j.title,fresh?h("span",{class:"new"},"New"):""),
       h("p",{class:"meta"},h("b",{},j.company),bits.filter(Boolean).length?" \u2013 "+bits.filter(Boolean).join(", "):""),
-      j.have.length?h("p",{class:"note"},"On your resume: "+j.have.join(", ")):"",
-      j.gaps.length?h("p",{class:"note gap"},"Not on your resume yet: "+j.gaps.join(", ")):""),
+      (j.have||[]).length?h("p",{class:"note"},"On your resume: "+j.have.join(", ")):"",
+      (j.gaps||[]).length?h("p",{class:"note gap"},"Not on your resume yet: "+j.gaps.join(", ")):"",
+      box),
     side);
 }
 function render(){
   const q=$("q").value.trim().toLowerCase(),by=$("sort").value;
   $("tabs").replaceChildren(...TABS.map(([k,l])=>{
-    const n=data.jobs.filter(j=>k==="applied"?applied[j.id]:pool(j)&&j.tier===k).length;
+    const n=k==="applied"?Object.keys(applied).length:data.jobs.filter(j=>pool(j)&&j.tier===k).length;
     const b=h("button",{class:"tab",type:"button","aria-pressed":String(k===tab)},l,h("span",{},String(n)));
-    b.onclick=()=>{tab=k;render()};return b}));
-  const jobs=data.jobs.filter(j=>pass(j,q));
-  if(by==="new")jobs.sort((a,b)=>b.first_seen.localeCompare(a.first_seen)||b.score-a.score);
+    b.onclick=()=>{tab=k;msg("");render()};return b}));
+  $("export").hidden=!(tab==="applied"&&Object.keys(applied).length);$("hint").hidden=tab!=="applied";
+  const jobs=list(q);
+  if(by==="new"&&tab!=="applied")jobs.sort((a,b)=>(b.posted||b.first_seen).localeCompare(a.posted||a.first_seen)||b.score-a.score);
   $("list").replaceChildren(...jobs.map(row));
   $("empty").hidden=jobs.length>0;$("empty").textContent=q?"Nothing matches that search.":EMPTY[tab];
   const nh=data.jobs.filter(j=>hidden[j.id]).length;
@@ -103,14 +136,23 @@ function render(){
 }
 $("q").oninput=render;$("sort").onchange=render;
 $("restore").onclick=()=>{hidden={};store.set("hidden",hidden);render()};
+$("export").onclick=()=>{
+  const items=Object.values(applied);if(!items.length)return;
+  const a=h("a",{href:URL.createObjectURL(new Blob([mdApplied(items)],{type:"text/markdown"})),download:"applied-jobs.md"});
+  document.body.append(a);a.click();a.remove();
+};
 fetch("jobs.json?t="+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
   data=d;
   if(!d.generated_at){$("sub").textContent="No data yet.";$("empty").hidden=false;$("empty").className="err";
     $("empty").textContent="Open the Actions tab on GitHub and run Update job board once.";return}
-  $("sub").textContent="Updated "+ago(d.generated_at)+". "+d.jobs.length+" open roles from "+d.sources.filter(s=>s.ok).length+" sources.";
-  const bad=d.sources.filter(s=>!s.ok);
-  if(bad.length){$("health").hidden=false;$("healthSum").textContent=bad.length+" source"+(bad.length>1?"s":"")+" needing attention";
-    $("healthList").replaceChildren(...bad.map(s=>h("li",{},s.key+": "+s.error)))}
+  let moved=false;   // older versions saved applied jobs as a bare flag; upgrade them to full records
+  for(const[id,v]of Object.entries(applied))if(typeof v!=="object"){const j=d.jobs.find(x=>x.id===id);if(j)applied[id]={...snap(j),applied_on:"",desc:""};else delete applied[id];moved=true}
+  if(moved)store.set("applied",applied);
+  const bad=d.sources.filter(s=>!s.ok&&!s.auto),auto=d.sources.filter(s=>!s.ok&&s.auto);
+  $("sub").textContent="Updated "+ago(d.generated_at)+". "+d.jobs.length+" roles from the last "+(d.window_days||30)+" days, from "+d.sources.filter(s=>s.ok).length+" sources.";
+  if(bad.length||auto.length){$("health").hidden=false;
+    $("healthSum").textContent=bad.length?bad.length+" source"+(bad.length>1?"s":"")+" needing attention":auto.length+" auto-found board"+(auto.length>1?"s":"")+" could not be read (nothing to fix)";
+    $("healthList").replaceChildren(...bad.map(s=>h("li",{},s.key+": "+s.error)),...auto.map(s=>h("li",{},s.key+" (auto-found, no action needed): "+s.error)))}
   render();
 }).catch(()=>{$("sub").textContent="";const e=$("empty");e.hidden=false;e.className="err";e.textContent="Could not load jobs.json. If this is a new setup, run Update job board from the Actions tab."});
 </script>

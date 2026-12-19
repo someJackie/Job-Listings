@@ -20,6 +20,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -38,7 +39,7 @@ jobs:
         run: |
           git config user.name "radar-bot"
           git config user.email "radar-bot@users.noreply.github.com"
-          git add site/jobs.json
+          git add site/jobs.json site/descriptions.json
           git diff --cached --quiet || git commit -m "Update listings"
           git pull --rebase --autostash
           git push

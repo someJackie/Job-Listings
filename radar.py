@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Internship Radar: fetch listings, filter and score them against config.yaml, write site/jobs.json."""
+"""Internship Radar: fetch listings, filter and score them against config.yaml,
+write site/jobs.json (the board) and site/descriptions.json (job descriptions)."""
 import hashlib, html, json, os, re, sys, time
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -11,10 +12,19 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "site" / "jobs.json"
+DESC_OUT = ROOT / "site" / "descriptions.json"
 UA = {"User-Agent": "internship-radar (personal job board)"}
 TAGS = re.compile(r"<[^>]+>")
+LD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
 SEASON = r"(summer|fall|autumn|winter|spring)\s+(20\d\d)"
 BASE = {"strong": 100, "stretch": 50, "adjacent": 0}
+PAUSE = 0.2  # seconds between requests
+BOARDS = [
+    ("greenhouse", re.compile(r"https?://(?:job-boards|boards)\.greenhouse\.io/(?!embed)([\w-]+)", re.I)),
+    ("lever", re.compile(r"https?://jobs\.lever\.co/([\w.-]+)", re.I)),
+    ("ashby", re.compile(r"https?://jobs\.ashbyhq\.com/([\w.-]+)", re.I)),
+]
+WD = re.compile(r"https?://([\w-]+\.wd\d+\.myworkdayjobs\.com)/(?:[a-z]{2}-[A-Z]{2}/)?([\w%-]+)/", re.I)
 
 
 @lru_cache(maxsize=None)
@@ -35,11 +45,14 @@ def safe_err(e):
     return msg
 
 
-def get_json(url, params=None):
-    err = None
+def get_json(url, params=None, headers=None, body=None):
+    err, hdr = None, {**UA, **(headers or {})}
     for attempt in range(3):
         try:
-            r = requests.get(url, params=params, headers=UA, timeout=45)
+            if body is None:
+                r = requests.get(url, params=params, headers=hdr, timeout=45)
+            else:
+                r = requests.post(url, json=body, headers=hdr, timeout=45)
             if r.status_code == 404:
                 raise LookupError("404 not found (check the token or URL in config.yaml)")
             r.raise_for_status()
@@ -52,9 +65,24 @@ def get_json(url, params=None):
     raise err
 
 
+# ---------- text helpers ----------
+def rich(s):
+    """HTML (possibly entity-escaped) -> readable plain text that keeps paragraphs and bullets."""
+    s = html.unescape(str(s or ""))
+    s = re.sub(r"(?i)<li[^>]*>", "\n- ", s)
+    s = re.sub(r"(?i)</(p|div|h[1-6]|ul|ol|tr)>|<br\s*/?>", "\n", s)
+    s = html.unescape(TAGS.sub("", s))
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    s = re.sub(r" ?\n ?", "\n", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def collapse(s):
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def clean(s):
-    s = TAGS.sub(" ", html.unescape(str(s or "")))
-    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+    return collapse(rich(s))
 
 
 def day(v):
@@ -68,14 +96,34 @@ def day(v):
         return ""
 
 
+def _today():
+    return datetime.now(timezone.utc).date()
+
+
+def rel_day(s):
+    """Workday's 'Posted 3 Days Ago' -> ISO date ('30+ days' is treated as 31)."""
+    s = (s or "").lower()
+    if "today" in s:
+        n = 0
+    elif "yesterday" in s:
+        n = 1
+    else:
+        m = re.search(r"(\d+)(\+?)\s*days?", s)
+        if not m:
+            return ""
+        n = int(m.group(1)) + (1 if m.group(2) else 0)
+    return (_today() - timedelta(days=n)).isoformat()
+
+
 def mk(source, company, title, url, locs, text="", posted="", jid="", category="",
-       degrees=(), terms=(), intern=False):
+       degrees=(), terms=(), intern=False, detail=None):
+    desc = rich(text)[:10000]
     return {
         "id": hashlib.sha1(f"{source}|{jid or url}".encode()).hexdigest()[:16],
         "source": source, "company": clean(company), "title": clean(title), "url": url or "",
         "locations": [clean(l) for l in locs if l and clean(l)],
-        "text": clean(text)[:8000], "posted": posted, "category": category or "",
-        "degrees": list(degrees or []), "terms": list(terms or []), "intern": bool(intern),
+        "desc": desc, "text": collapse(desc)[:8000], "posted": posted, "category": category or "",
+        "degrees": list(degrees or []), "terms": list(terms or []), "intern": bool(intern), "detail": detail,
     }
 
 
@@ -92,8 +140,8 @@ def greenhouse(token, name):
 def lever(slug, name):
     for j in get_json(f"https://api.lever.co/v0/postings/{slug}", {"mode": "json"}):
         c = j.get("categories") or {}
-        lists = " ".join(f"{l.get('text', '')} {l.get('content', '')}" for l in j.get("lists") or [])
-        text = f"{j.get('descriptionPlain') or ''} {lists} {j.get('additionalPlain') or ''}"
+        lists = " ".join(f"<p>{l.get('text', '')}</p>{l.get('content', '')}" for l in j.get("lists") or [])
+        text = f"{j.get('descriptionPlain') or ''}\n{lists}\n{j.get('additionalPlain') or ''}"
         yield mk(f"lever:{slug}", name, j.get("text"), j.get("applyUrl") or j.get("hostedUrl"),
                  c.get("allLocations") or [c.get("location")], text, day(j.get("createdAt")),
                  j.get("id"), c.get("team") or c.get("department"),
@@ -111,6 +159,27 @@ def ashby(slug, name):
                  intern=(j.get("employmentType") == "Intern"))
 
 
+def workday(host, site, name, queries=("intern", "internship"), max_pages=8):
+    tenant = host.split(".")[0]
+    base = f"https://{host}/wday/cxs/{tenant}/{site}"
+    seen = set()
+    for q in queries:
+        for page in range(max_pages):
+            d = get_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": q})
+            posts = d.get("jobPostings") or []
+            for p in posts:
+                path = p.get("externalPath")
+                if not path or path in seen:
+                    continue
+                seen.add(path)
+                yield mk(f"workday:{tenant}/{site}", name, p.get("title"), f"https://{host}/{site}{path}",
+                         [p.get("locationsText")], "", rel_day(p.get("postedOn")), path,
+                         detail={"kind": "workday", "api": f"{base}{path}"})
+            if len(posts) < 20:
+                break
+            time.sleep(PAUSE)
+
+
 def simplify(urls):
     last = None
     for u in urls:
@@ -126,35 +195,62 @@ def simplify(urls):
             continue
         yield mk("simplify", l.get("company_name"), l.get("title"), l.get("url"),
                  l.get("locations") or [], "", day(l.get("date_posted")), l.get("id"),
-                 l.get("category"), l.get("degrees"), l.get("terms"), intern=True)
+                 l.get("category"), l.get("degrees"), l.get("terms"), intern=True, detail={"kind": "html"})
 
 
 def adzuna(queries, app_id, app_key):
     jobs, errs = [], []
     for q in queries:
-        try:
-            d = get_json("https://api.adzuna.com/v1/api/jobs/us/search/1",
-                         {"app_id": app_id, "app_key": app_key, "what": q, "results_per_page": 50,
-                          "max_days_old": 30, "sort_by": "date"})
-            for r in d.get("results", []):
-                jobs.append(mk("adzuna", (r.get("company") or {}).get("display_name"), r.get("title"),
-                               r.get("redirect_url"), [(r.get("location") or {}).get("display_name")],
-                               r.get("description"), day(r.get("created")), r.get("id")))
-        except Exception as e:
-            errs.append(f"{q}: {safe_err(e)}")
-    return jobs, "; ".join(errs) or None
+        for page in (1, 2):
+            try:
+                d = get_json(f"https://api.adzuna.com/v1/api/jobs/us/search/{page}",
+                             {"app_id": app_id, "app_key": app_key, "what": q, "results_per_page": 50,
+                              "max_days_old": 30, "sort_by": "date"})
+                for r in d.get("results", []):
+                    jobs.append(mk("adzuna", (r.get("company") or {}).get("display_name"), r.get("title"),
+                                   r.get("redirect_url"), [(r.get("location") or {}).get("display_name")],
+                                   r.get("description"), day(r.get("created")), r.get("id"),
+                                   detail={"kind": "html"}))
+            except Exception as e:
+                errs.append(f"{q}: {safe_err(e)}")
+                break
+    return jobs, "; ".join(errs[:3]) or None
+
+
+FETCH = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby}
 
 
 def tasks(cfg, env):
     s = cfg["sources"]
     if s.get("simplify"):
         yield "simplify", lambda: simplify(s["simplify_urls"])
-    for kind, fn in (("greenhouse", greenhouse), ("lever", lever), ("ashby", ashby)):
+    for kind, fn in FETCH.items():
         for slug, name in (s.get(kind) or {}).items():
             yield f"{kind}:{slug}", (lambda fn=fn, slug=slug, name=name: fn(slug, name))
+    for name, w in (s.get("workday") or {}).items():
+        yield f"workday:{w['host'].split('.')[0]}/{w['site']}", (lambda w=w, name=name: workday(w["host"], w["site"], name))
     aid, key = env.get("ADZUNA_APP_ID"), env.get("ADZUNA_APP_KEY")
     if aid and key and s.get("adzuna_queries"):
         yield "adzuna", lambda: adzuna(s["adzuna_queries"], aid, key)
+
+
+def gather(it, raw, status, failed, deadline, auto=False):
+    for key, fn in it:
+        if time.time() > deadline:
+            status.append({"key": key, "ok": False, "fetched": 0, "auto": auto,
+                           "error": "skipped: run-time budget reached (will be retried next run)"})
+            failed.append(key)
+            continue
+        try:
+            res = fn()
+            jobs, err = res if isinstance(res, tuple) else (list(res), None)
+        except Exception as e:
+            jobs, err = [], safe_err(e)
+        raw += [j for j in jobs if j["url"] and j["title"]]
+        status.append({"key": key, "ok": err is None, "fetched": len(jobs), "error": err, "auto": auto})
+        if err:
+            failed.append(key)
+        time.sleep(PAUSE)
 
 
 # ---------- processing ----------
@@ -219,52 +315,185 @@ def score(j, cfg):
             "gaps": [k for k, v in found.items() if not v["have"]]}
 
 
-def run(cfg, prev, env, today=None):
-    today = today or datetime.now(timezone.utc).date().isoformat()
-    old, first_run = {p["id"]: p for p in prev}, not prev
-    raw, status, failed = [], [], []
-    for key, fn in tasks(cfg, env):
-        try:
-            res = fn()
-            jobs, err = res if isinstance(res, tuple) else (list(res), None)
-        except Exception as e:
-            jobs, err = [], safe_err(e)
-        raw += [j for j in jobs if j["url"] and j["title"]]
-        status.append({"key": key, "ok": err is None, "fetched": len(jobs), "error": err})
-        if err:
-            failed.append(key)
-    out = []
+def prefilter(raw, cfg, today, old, first_run, use_age=True):
+    oldest = (date.fromisoformat(today) - timedelta(days=cfg["filters"].get("max_age_days", 30))).isoformat()
+    items = []
     for j in dedupe(raw):
         if not keep(j, cfg):
             continue
+        first = old.get(j["id"], {}).get("first_seen") or (j["posted"] if first_run and j["posted"] else today)
+        if use_age and (j["posted"] or first) < oldest:
+            continue
         sc = score(j, cfg)
         if sc:
-            first = old.get(j["id"], {}).get("first_seen") or (j["posted"] if first_run and j["posted"] else today)
-            out.append({k: j[k] for k in ("id", "source", "company", "title", "url", "locations")}
-                       | sc | {"first_seen": first, "last_seen": today})
+            items.append({"j": j, "sc": sc, "first": first})
+    return items
+
+
+def discover(items, cfg, known):
+    """Yield fetch tasks for company boards that relevant listings link to."""
+    cnt, info = {}, {}
+    for it in items:
+        if it["sc"]["tier"] == "adjacent":
+            continue
+        j = it["j"]
+        for kind, pat in BOARDS:
+            m = pat.match(j["url"])
+            if m:
+                key, info_ = f"{kind}:{m.group(1)}", (kind, (m.group(1), j["company"]))
+                break
+        else:
+            m = WD.match(j["url"])
+            if not m:
+                continue
+            key = f"workday:{m.group(1).split('.')[0]}/{m.group(2)}"
+            info_ = ("workday", (m.group(1), m.group(2), j["company"]))
+        if key.lower() in known:
+            continue
+        cnt[key] = cnt.get(key, 0) + 1
+        info[key] = info_
+    for key in sorted(cnt, key=lambda k: -cnt[k])[:cfg["sources"].get("discover_max_boards", 100)]:
+        kind, a = info[key]
+        if kind == "workday":
+            yield key, (lambda a=a: workday(*a))
+        else:
+            yield key, (lambda kind=kind, a=a: FETCH[kind](*a))
+
+
+def find_posting(o):
+    if isinstance(o, list):
+        for x in o:
+            r = find_posting(x)
+            if r:
+                return r
+    elif isinstance(o, dict):
+        t = o.get("@type")
+        if (t == "JobPosting" or (isinstance(t, list) and "JobPosting" in t)) and o.get("description"):
+            return o["description"]
+        for v in o.values():
+            if isinstance(v, (list, dict)):
+                r = find_posting(v)
+                if r:
+                    return r
+    return ""
+
+
+def page_description(page):
+    for m in LD.findall(page):
+        try:
+            d = find_posting(json.loads(m))
+        except ValueError:
+            continue
+        if d:
+            return rich(d)[:10000]
+    m = re.search(r'<meta[^>]+(?:property=["\']og:description["\']|name=["\']description["\'])[^>]+content=["\']([^"\']{200,})["\']', page, re.I)
+    return rich(m.group(1)) if m else ""
+
+
+def fetch_detail(j):
+    d = j["detail"]
+    if d["kind"] == "workday":
+        return rich((get_json(d["api"]).get("jobPostingInfo") or {}).get("jobDescription"))[:10000]
+    r = requests.get(j["url"], headers=UA, timeout=15)
+    if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
+        return ""
+    return page_description(r.text[:2_000_000])
+
+
+def enrich(items, prev_descs, cfg, today):
+    """Fill in descriptions for listings that have none. Returns {id: {"d","on"}} for new attempts."""
+    e = cfg.get("enrich", {})
+    cap, stop = e.get("max_per_run", 80), time.time() + e.get("time_budget_seconds", 420)
+    retry = (date.fromisoformat(today) - timedelta(days=e.get("retry_days", 7))).isoformat()
+    tried, n = {}, 0
+    for it in sorted(items, key=lambda i: -i["sc"]["score"]):
+        j = it["j"]
+        if j["text"] or not j["detail"]:
+            continue
+        c = prev_descs.get(j["id"]) or {}
+        if c.get("d"):
+            j["desc"], j["text"] = c["d"], collapse(c["d"])[:8000]
+            continue
+        if c.get("on", "") >= retry or n >= cap or time.time() > stop:
+            continue
+        n += 1
+        try:
+            d = fetch_detail(j)
+        except Exception:
+            d = ""
+        tried[j["id"]] = {"d": d, "on": today}
+        if d:
+            j["desc"], j["text"] = d, collapse(d)[:8000]
+        time.sleep(PAUSE)
+    return tried
+
+
+def run(cfg, prev, env, today=None, prev_descs=None):
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    prev_descs = prev_descs or {}
+    old, first_run = {p["id"]: p for p in prev}, not prev
+    deadline = time.time() + cfg.get("max_runtime_minutes", 25) * 60
+    raw, status, failed = [], [], []
+    gather(tasks(cfg, env), raw, status, failed, deadline)
+    if cfg["sources"].get("discover"):
+        known = {s["key"].lower() for s in status}
+        found = prefilter(raw, cfg, today, old, first_run, use_age=False)
+        gather(discover(found, cfg, known), raw, status, failed, deadline, auto=True)
+    items = prefilter(raw, cfg, today, old, first_run)
+    tried = enrich(items, prev_descs, cfg, today)
+    for it in items:
+        it["sc"] = score(it["j"], cfg) or it["sc"]
+    out, descs = [], {}
+    for it in items:
+        j = it["j"]
+        out.append({k: j[k] for k in ("id", "source", "company", "title", "url", "locations", "posted")}
+                   | it["sc"] | {"first_seen": it["first"], "last_seen": today})
+        d = j["desc"]
+        if d or j["id"] in tried:   # jobs skipped for lack of budget get no entry, so they are tried next run
+            pd = prev_descs.get(j["id"]) or {}
+            descs[j["id"]] = {"d": d, "on": pd["on"] if pd.get("d") == d and d else today}
     ids = {o["id"] for o in out}
+    delta = timedelta(days=cfg["filters"].get("max_age_days", 30))
+    oldest = (date.fromisoformat(today) - delta).isoformat()
     cutoff = (date.fromisoformat(today) - timedelta(days=cfg.get("carry_days", 7))).isoformat()
-    out += [p for p in prev if p["source"] in failed and p["id"] not in ids and p.get("last_seen", "") >= cutoff]
+    for p in prev:
+        if (p["source"] in failed and p["id"] not in ids and p.get("last_seen", "") >= cutoff
+                and (p.get("posted") or p["first_seen"]) >= oldest):
+            out.append(p)
+            if p["id"] in prev_descs:
+                descs[p["id"]] = prev_descs[p["id"]]
     out.sort(key=lambda o: (-o["score"], o["company"].lower(), o["title"]))
     counts = {t: sum(o["tier"] == t for o in out) for t in BASE}
-    return {"generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "sources": status, "counts": counts, "jobs": out}
+    data = {"generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "window_days": cfg["filters"].get("max_age_days", 30), "sources": status, "counts": counts, "jobs": out}
+    return data, descs
+
+
+def load(path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
 
 
 def main():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
-    try:
-        prev = json.loads(OUT.read_text())["jobs"]
-    except Exception:
-        prev = []
-    data = run(cfg, prev, os.environ)
+    prev = load(OUT, {}).get("jobs", [])
+    data, descs = run(cfg, prev, os.environ, prev_descs=load(DESC_OUT, {}))
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(data, separators=(",", ":")))
-    bad = [s for s in data["sources"] if not s["ok"]]
-    print(f"{len(data['jobs'])} jobs {data['counts']}; {len(data['sources']) - len(bad)} sources ok, {len(bad)} failed")
+    DESC_OUT.write_text(json.dumps(descs, separators=(",", ":")))
+    srcs = data["sources"]
+    bad = [s for s in srcs if not s["ok"] and not s["auto"]]
+    auto_bad = [s for s in srcs if not s["ok"] and s["auto"]]
+    print(f"{len(data['jobs'])} jobs {data['counts']}; {sum(s['ok'] for s in srcs)} of {len(srcs)} sources ok "
+          f"({sum(s['auto'] for s in srcs)} auto-discovered)")
     for s in bad:
         print(f"  FAILED {s['key']}: {s['error']}")
-    if data["sources"] and not any(s["ok"] for s in data["sources"]):
+    if auto_bad:
+        print(f"  {len(auto_bad)} auto-discovered boards could not be read (informational): "
+              + ", ".join(s["key"] for s in auto_bad[:15]))
+    if srcs and not any(s["ok"] for s in srcs):
         sys.exit("Every source failed; nothing to publish.")
 
 
