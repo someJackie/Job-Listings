@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Internship radar</title>
+<style>
+:root{--bg:#f3f5f7;--panel:#fff;--ink:#17202a;--mute:#566474;--line:#d3dae1;--accent:#0e5a63;--on-accent:#fff;--new:#8a5a00;--warn:#9a3412;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#10161c;--panel:#18212a;--ink:#e6ebf0;--mute:#9aa8b6;--line:#2c3844;--accent:#5cc2cc;--on-accent:#06242a;--new:#f2c261;--warn:#f0a070}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:28px 16px 64px}
+h1{font-size:1.6rem;margin:0 0 2px;letter-spacing:-.01em}
+.sub{color:var(--mute);margin:0 0 20px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}
+.tab{font:inherit;padding:7px 12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;cursor:pointer}
+.tab[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.tab span{opacity:.75;margin-left:4px}
+input,select{font:inherit;padding:7px 10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px}
+input{flex:1 1 220px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.job{display:flex;gap:16px;justify-content:space-between;align-items:flex-start;background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--accent);border-radius:6px;padding:12px 14px}
+.job.stretch{border-left-style:dashed}
+.job.adjacent{border-left:5px dotted var(--mute)}
+.main{min-width:0}
+h3{font-size:1.02rem;margin:0;line-height:1.35}
+.new{font-size:.78rem;font-weight:600;color:var(--new);margin-left:8px}
+.meta{margin:2px 0 0;color:var(--mute);font-size:.92rem}
+.meta b{color:var(--ink);font-weight:600}
+.note{margin:6px 0 0;font-size:.88rem;color:var(--mute)}
+.note.gap{color:var(--warn)}
+.side{display:flex;flex-direction:column;align-items:stretch;gap:6px;flex:none;min-width:96px}
+.apply{display:block;text-align:center;text-decoration:none;font-weight:600;background:var(--accent);color:var(--on-accent);padding:8px 14px;border-radius:6px}
+.link{font:inherit;font-size:.85rem;background:none;border:0;color:var(--mute);cursor:pointer;padding:2px;text-decoration:underline}
+.empty,.err{padding:28px 4px;color:var(--mute)}
+.err{color:var(--warn)}
+details{margin-top:28px;color:var(--mute);font-size:.9rem}
+@media (max-width:560px){.job{flex-direction:column}.side{flex-direction:row;align-items:center;width:100%}.apply{flex:1}}
+</style>
+</head>
+<body>
+<main>
+<h1>Internship radar</h1>
+<p class="sub" id="sub">Loading</p>
+<div class="bar">
+  <div class="tabs" id="tabs"></div>
+  <input id="q" type="search" placeholder="Search company, title, location, skill" aria-label="Search">
+  <select id="sort" aria-label="Sort"><option value="best">Best match first</option><option value="new">Newest first</option></select>
+</div>
+<ul id="list"></ul>
+<p class="empty" id="empty" hidden></p>
+<p><button class="link" id="restore" hidden></button></p>
+<details id="health" hidden><summary id="healthSum"></summary><ul id="healthList"></ul></details>
+</main>
+<script>
+const TABS=[["strong","Strong fit"],["stretch","Stretch"],["adjacent","Hardware and PCB"],["applied","Applied"]];
+const EMPTY={strong:"No strong-fit roles right now. New listings are checked twice a day.",stretch:"No stretch roles right now.",adjacent:"No hardware or PCB roles right now.",applied:"Roles you mark as applied appear here."};
+const store={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a))e.setAttribute(n,v);for(const c of k.flat())if(c!==""&&c!=null)e.append(c);return e};
+const $=id=>document.getElementById(id);
+let data={jobs:[],sources:[]},tab="strong",applied=store.get("applied",{}),hidden=store.get("hidden",{});
+const safe=u=>/^https?:\/\//i.test(u)?u:"#";
+const ago=iso=>{const m=Math.max(0,(Date.now()-Date.parse(iso))/6e4);return m<90?Math.round(m)+" minutes ago":m<2880?Math.round(m/60)+" hours ago":Math.round(m/1440)+" days ago"};
+const age=d=>(Date.parse(data.generated_at.slice(0,10))-Date.parse(d))/864e5;
+const fmt=d=>new Date(d+"T00:00:00Z").toLocaleDateString(undefined,{month:"short",day:"numeric",timeZone:"UTC"});
+const pool=j=>!applied[j.id]&&!hidden[j.id];
+
+function pass(j,q){
+  if(tab==="applied"){if(!applied[j.id])return false}else if(!pool(j)||j.tier!==tab)return false;
+  return !q||[j.company,j.title,...j.locations,...j.tags,...j.have,...j.gaps].join(" ").toLowerCase().includes(q);
+}
+function row(j){
+  const fresh=age(j.first_seen)<=3;
+  const bits=[j.locations.slice(0,3).join("; ")];
+  if(j.first_seen)bits.push("listed "+fmt(j.first_seen));
+  const side=h("div",{class:"side"},
+    h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},"Apply"),
+    h("button",{class:"link",type:"button"},applied[j.id]?"Undo applied":"Mark applied"));
+  side.lastChild.onclick=()=>{applied[j.id]?delete applied[j.id]:applied[j.id]=1;store.set("applied",applied);render()};
+  if(tab!=="applied"){const b=h("button",{class:"link",type:"button"},"Hide");b.onclick=()=>{hidden[j.id]=1;store.set("hidden",hidden);render()};side.append(b)}
+  return h("li",{class:"job "+j.tier},
+    h("div",{class:"main"},
+      h("h3",{},j.title,fresh?h("span",{class:"new"},"New"):""),
+      h("p",{class:"meta"},h("b",{},j.company),bits.filter(Boolean).length?" \u2013 "+bits.filter(Boolean).join(", "):""),
+      j.have.length?h("p",{class:"note"},"On your resume: "+j.have.join(", ")):"",
+      j.gaps.length?h("p",{class:"note gap"},"Not on your resume yet: "+j.gaps.join(", ")):""),
+    side);
+}
+function render(){
+  const q=$("q").value.trim().toLowerCase(),by=$("sort").value;
+  $("tabs").replaceChildren(...TABS.map(([k,l])=>{
+    const n=data.jobs.filter(j=>k==="applied"?applied[j.id]:pool(j)&&j.tier===k).length;
+    const b=h("button",{class:"tab",type:"button","aria-pressed":String(k===tab)},l,h("span",{},String(n)));
+    b.onclick=()=>{tab=k;render()};return b}));
+  const jobs=data.jobs.filter(j=>pass(j,q));
+  if(by==="new")jobs.sort((a,b)=>b.first_seen.localeCompare(a.first_seen)||b.score-a.score);
+  $("list").replaceChildren(...jobs.map(row));
+  $("empty").hidden=jobs.length>0;$("empty").textContent=q?"Nothing matches that search.":EMPTY[tab];
+  const nh=data.jobs.filter(j=>hidden[j.id]).length;
+  $("restore").hidden=!nh;$("restore").textContent="Restore "+nh+" hidden role"+(nh>1?"s":"");
+}
+$("q").oninput=render;$("sort").onchange=render;
+$("restore").onclick=()=>{hidden={};store.set("hidden",hidden);render()};
+fetch("jobs.json?t="+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
+  data=d;
+  if(!d.generated_at){$("sub").textContent="No data yet.";$("empty").hidden=false;$("empty").className="err";
+    $("empty").textContent="Open the Actions tab on GitHub and run Update job board once.";return}
+  $("sub").textContent="Updated "+ago(d.generated_at)+". "+d.jobs.length+" open roles from "+d.sources.filter(s=>s.ok).length+" sources.";
+  const bad=d.sources.filter(s=>!s.ok);
+  if(bad.length){$("health").hidden=false;$("healthSum").textContent=bad.length+" source"+(bad.length>1?"s":"")+" needing attention";
+    $("healthList").replaceChildren(...bad.map(s=>h("li",{},s.key+": "+s.error)))}
+  render();
+}).catch(()=>{$("sub").textContent="";const e=$("empty");e.hidden=false;e.className="err";e.textContent="Could not load jobs.json. If this is a new setup, run Update job board from the Actions tab."});
+</script>
+</body>
+</html>
