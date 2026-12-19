@@ -1,0 +1,107 @@
+# Internship Radar settings. Edit freely; every change is picked up on the next run.
+
+filters:
+  terms: ["Summer 2027"]          # postings that name a different season/year are dropped
+  intern_title: '\b(intern|interns|internship|co-?op|coop|apprentice(ship)?)\b'
+  exclude_title: '(?<!\w)(senior|sr\.?|staff|principal|manager|director|ph\.?d|master|msc|mba|new grad|new college grad|postdoc|high school)(?!\w)'
+  # A job is dropped only if ALL its locations match one of these words.
+  exclude_locations: [India, China, Taiwan, Singapore, Japan, Korea, Vietnam, Malaysia, Philippines,
+    Israel, Germany, France, Spain, Poland, Netherlands, Ireland, "United Kingdom", UK, Canada,
+    Mexico, "Costa Rica", Brazil, Australia, Switzerland, Sweden, Romania, Serbia, Greece, Italy]
+
+carry_days: 7   # keep a company's last-known jobs this long if its feed is temporarily down
+
+sources:
+  simplify: true   # community + Simplify list of Summer 2027 internships (includes a hardware category)
+  simplify_urls:
+    - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
+    - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/main/.github/scripts/listings.json
+  # Company career boards. Format:  token: Display Name
+  # The token is the last part of the board URL, e.g. boards.greenhouse.io/<token>,
+  # jobs.lever.co/<token>, jobs.ashbyhq.com/<token>. A wrong token shows up under
+  # "sources needing attention" on the dashboard; fix or delete it.
+  greenhouse:
+    tenstorrentuniversity: Tenstorrent   # verified
+    anduril: Anduril
+    spacex: SpaceX
+    cerebrassystems: Cerebras
+    sifive: SiFive
+    asteralabs: Astera Labs
+    lightmatter: Lightmatter
+    neuralink: Neuralink
+  lever: {}
+  ashby: {}
+  # Optional: Adzuna job search API (free key at developer.adzuna.com). Add the repo secrets
+  # ADZUNA_APP_ID and ADZUNA_APP_KEY to turn this on.
+  adzuna_queries: ["FPGA intern", "ASIC design intern", "RTL design intern", "digital design intern",
+    "design verification intern", "silicon engineering intern", "computer architecture intern"]
+
+scoring:
+  min_relevance: 40        # below this a job is not "in your field" (it may still be hardware/PCB)
+  strong_fit: 0.5          # share of the skills a posting names that you already have
+  strong_fit_stretch_title: 0.75   # stricter for verification/physical design/etc. titles
+
+  # Titles where your resume already shows real experience (used when a posting has no description).
+  core_title: 'rtl|fpga|digital (design|logic)|logic design|\basics?\b|(cpu|processor|soc|ic|chip) design|micro-?architecture|computer architecture'
+  # Career directions you want that your resume does not cover yet.
+  stretch_title: 'physical design|\bdft\b|design for test|analog|mixed[- ]signal|verification|validation|emulation|(pre|post)[- ]?silicon|\buvm\b|circuit design|\bcad\b|\beda\b|layout|performance (architect|model)|formal'
+  # Roles that fit your PCB/embedded experience but are not your preferred path.
+  adjacent_title: 'hardware|electrical|electronic|embedded|firmware|pcb|board|power|avionics|\brf\b|signal|test engineer|bring-?up|systems engineer'
+
+  # Your target field. Strong terms count in titles and descriptions; weak terms only in descriptions.
+  domain_strong:
+    ASIC: '\basics?\b'
+    RTL: '\brtl\b'
+    FPGA: '\bfpgas?\b'
+    Digital design: 'digital (design|logic|circuit|ic|hardware)|logic design'
+    IC design: '\b(ic|chip|silicon|soc|vlsi|cpu|gpu|npu|processor|memory|asic) design|integrated circuit|\bvlsi\b'
+    Verilog/VHDL: 'verilog|vhdl|\bhdl\b'
+    Verification: 'design verification|functional verification|\bdv (engineer|intern)|verification (engineer|intern)'
+    Silicon validation: '(pre|post)[- ]?silicon|silicon (validation|bring-?up|debug|test)'
+    Microarchitecture: 'micro-?architecture|computer architecture|cpu architecture|performance architect'
+    Physical design: 'physical design|place and route|\bdft\b|design for test|timing closure|tape-?out'
+    SoC: 'system[- ]on[- ]chip|\bsoc (design|verification|integration|architecture)'
+    Emulation/HLS: 'hardware emulation|fpga prototyp|\bhls\b|high[- ]level synthesis'
+  domain_weak:
+    UVM: '\buvm\b'
+    Synthesis: '\bsynthesis\b'
+    Timing: 'static timing|\bsta\b'
+    CDC: 'clock domain|\bcdc\b'
+    RISC-V: 'risc-?v'
+    Bus protocols: '\b(axi|ahb|apb|amba|pcie|ddr\d?|hbm)\b'
+    EDA tools: 'vivado|quartus|cadence|synopsys|questa|modelsim|xcelium|\bvcs\b'
+    Netlist/testbench: 'netlist|gate[- ]level|testbench|\blint\b'
+    CPU concepts: 'pipelin|\bcache|out[- ]of[- ]order|superscalar'
+    DSP: '\bdsp\b|digital signal'
+    Low power: '\bupf\b|low[- ]power design'
+
+  # Skills a posting may name. have: true means it is on your resume. w = weight (default 1).
+  # Edit these as your resume grows; a skill moved to have: true stops showing as a gap.
+  skills:
+    "SystemVerilog/Verilog": {re: '(system)?verilog', have: true}
+    "FPGA/Vivado": {re: 'fpga|vivado|xilinx|spartan|artix|zynq|quartus', have: true}
+    "RTL design": {re: '\brtl\b', have: true}
+    "Computer architecture": {re: 'computer architecture|micro-?architecture|out[- ]of[- ]order|\bcache|pipelin', have: true}
+    "Testbenches/waveform debug": {re: 'testbench|waveform|verdi', have: true}
+    "DSP/FFT": {re: 'digital signal|\bdsp\b|\bfft\b', have: true}
+    "Python": {re: '\bpython\b', have: true, w: 0.5}
+    "C/C++": {re: '\bc\+\+|\bc/c\+\+|\bc programming', have: true, w: 0.5}
+    "Git": {re: '\bgit\b', have: true, w: 0.5}
+    "SPI/I2C/UART/CAN": {re: '\b(spi|i2c|uart|can bus)\b', have: true, w: 0.5}
+    "PCB design": {re: 'pcb|kicad|altium|schematic|board design', have: true, w: 0.5}
+    "Lab equipment": {re: 'oscilloscope|multimeter|logic analyzer|lab equipment|bring-?up', have: true, w: 0.5}
+    "Embedded/STM32": {re: 'stm32|microcontroller|embedded|firmware', have: true, w: 0.5}
+    "SPICE": {re: 'spice|ltspice', have: true, w: 0.5}
+    "UVM": {re: '\buvm\b', have: false, w: 2}
+    "Formal/assertions": {re: 'formal verification|systemverilog assertions|\bsva\b|jaspergold|formal (methods|tools)', have: false}
+    "Tcl/Perl scripting": {re: '\b(tcl|perl)\b', have: false}
+    "Synthesis/PnR tools": {re: 'design compiler|primetime|fusion compiler|\bicc2\b|innovus|genus|tempus|calibre|virtuoso|spyglass', have: false}
+    "Static timing": {re: 'static timing|\bsta\b|timing closure|timing analysis', have: false}
+    "Physical design": {re: 'physical design|place and route|\bpnr\b|floorplan', have: false}
+    "DFT": {re: '\bdft\b|\bscan\b|atpg|design for test', have: false}
+    "Bus protocols (AXI/PCIe/DDR)": {re: '\b(axi|ahb|apb|amba|pcie|ddr\d?|hbm|ethernet)\b', have: false}
+    "Clock domain crossing": {re: 'clock domain|\bcdc\b', have: false}
+    "SystemC/HLS": {re: 'systemc|\bhls\b|high[- ]level synthesis|catapult', have: false}
+    "Analog/mixed-signal": {re: 'analog design|mixed[- ]signal|cmos (design|circuit)|transistor[- ]level', have: false}
+    "Low-power design": {re: '\bupf\b|low[- ]power', have: false}
+    "Machine learning": {re: 'machine learning|pytorch|tensorflow|neural network|\bllm', have: false, w: 0.5}
