@@ -14,6 +14,13 @@ Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, wit
   so coverage grows without you adding anything.
 - Optional: Adzuna job search (free key, see below).
 
+- Public job-board APIs from Arbeitnow, Remotive, and Jobicy add another set of listings. They are checked on the same twice-daily schedule,
+  filtered through the same internship and hardware-role rules, and keep their source links visible on the dashboard.
+
+These sources broaden coverage but cannot guarantee every opening. They expose listings made available through published APIs;
+the pipeline does not scrape job-search pages or bypass access controls. They can be turned off individually in `config.yaml`.
+Remotive and Jobicy focus on remote jobs; Arbeitnow includes many European listings.
+
 ## One-time setup (about 10 minutes)
 1. On GitHub, create a **public** repository (free GitHub Pages needs a public repo) and upload every file in this folder, keeping the folder structure (including the hidden `.github` folder).
 2. Repo **Settings > Pages**: set **Source** to **GitHub Actions**.
@@ -44,6 +51,9 @@ or a Workday address like `https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCa
 The dashboard lists sources that failed. Auto-discovered boards that cannot be read are shown separately and need no action.
 
 Optional: a free Adzuna key (developer.adzuna.com) saved as repo secrets `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` adds a general job-search source.
+
+For more direct employer coverage, add companies to the Greenhouse, Lever, or Ashby lists, and to Workday only when its board is responding.
+Listings from the enabled APIs can also trigger existing ATS board discovery for Greenhouse, Lever, Ashby, and Workday.
 
 ## If Workday shows "429 Too Many Requests"
 That is Workday asking the pipeline to slow down. It now waits and retries, keeps whatever it already read, and stops asking Workday

@@ -56,6 +56,13 @@ sources:
     "design verification intern", "silicon engineering intern", "computer architecture intern",
     "hardware engineering intern", "VLSI intern", "SoC design intern", "logic design intern",
     "embedded systems intern", "electrical engineering intern", "firmware intern", "chip design co-op"]
+  # Public job-board APIs; all are fetched only during the twice-daily workflow.
+  # Their source links and attribution are shown on the dashboard where required.
+  arbeitnow: true
+  arbeitnow_pages: 3
+  remotive: true
+  jobicy: true
+  jobicy_max_pages: 5
 
 scoring:
   min_relevance: 40        # below this a job is not "in your field" (it may still be hardware/PCB)

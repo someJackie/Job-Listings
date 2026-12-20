@@ -243,6 +243,49 @@ def adzuna(queries, app_id, app_key):
     return jobs, "; ".join(errs[:3]) or None
 
 
+def arbeitnow(pages=3):
+    """Read Arbeitnow's published job-board API (no page scraping)."""
+    for page in range(1, pages + 1):
+        data = get_json("https://www.arbeitnow.com/api/job-board-api", {"page": page})
+        rows = data.get("data", [])
+        for j in rows:
+            yield mk("arbeitnow", j.get("company_name"), j.get("title"), j.get("url"),
+                     [j.get("location")], j.get("description"), day(j.get("created_at")),
+                     j.get("slug") or j.get("url"), j.get("tags", []))
+        if not data.get("links", {}).get("next"):
+            break
+
+
+def remotive():
+    """Read Remotive's public API, which asks consumers to poll no more than 4x/day."""
+    data = get_json("https://remotive.com/api/remote-jobs")
+    for j in data.get("jobs", []):
+        yield mk("remotive", j.get("company_name"), j.get("title"), j.get("url"),
+                 [j.get("candidate_required_location")], j.get("description"), day(j.get("publication_date")),
+                 j.get("id"), j.get("category"))
+
+
+def jobicy(max_pages=5):
+    """Read Jobicy's public remote-jobs API at the documented twice-daily cadence."""
+    cursor, seen = None, set()
+    for _ in range(max_pages):
+        params = {"count": 100, "type": "internship", "order": "newest"}
+        if cursor:
+            params["cursor"] = cursor
+        data = get_json("https://jobicy.com/api/jobs", params)
+        for j in data.get("jobs", []):
+            jid = str(j.get("id") or j.get("url"))
+            if jid in seen:
+                continue
+            seen.add(jid)
+            yield mk("jobicy", j.get("companyName"), j.get("jobTitle"), j.get("url"),
+                     [j.get("jobGeo")], j.get("jobDescription"), day(j.get("pubDate")),
+                     jid, ", ".join(j.get("jobIndustry") or []))
+        cursor = data.get("nextCursor")
+        if not cursor:
+            break
+
+
 FETCH = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby}
 
 
@@ -258,6 +301,12 @@ def tasks(cfg, env):
     aid, key = env.get("ADZUNA_APP_ID"), env.get("ADZUNA_APP_KEY")
     if aid and key and s.get("adzuna_queries"):
         yield "adzuna", lambda: adzuna(s["adzuna_queries"], aid, key)
+    if s.get("arbeitnow"):
+        yield "arbeitnow", lambda: arbeitnow(s.get("arbeitnow_pages", 3))
+    if s.get("remotive"):
+        yield "remotive", remotive
+    if s.get("jobicy"):
+        yield "jobicy", lambda: jobicy(s.get("jobicy_max_pages", 5))
 
 
 def gather(it, raw, status, failed, deadline, auto=False):

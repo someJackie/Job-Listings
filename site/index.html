@@ -132,10 +132,12 @@ function row(j){
     if(!store.set("applied",applied))msg("Your browser would not save this (storage full or blocked). Use Export on the Applied tab to keep a copy.");
     render();
   };
-  const side=h("div",{class:"side"},h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},"Apply"),ap,det);
+  const isDirectory=["arbeitnow","remotive","jobicy"].includes(j.source);
+  const side=h("div",{class:"side"},h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},isDirectory?"View posting":"Apply"),ap,det);
   const main=h("div",{class:"main"},
       h("h3",{},j.title,fresh?h("span",{class:"new"},"New"):""),
       h("p",{class:"meta"},h("b",{},j.company),bits.filter(Boolean).length?" \u2013 "+bits.filter(Boolean).join(", "):""),
+      isDirectory?h("p",{class:"note"},"Source: ",h("a",{href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},j.source.charAt(0).toUpperCase()+j.source.slice(1))):"",
       (j.have||[]).length?h("p",{class:"note"},"On your resume: "+j.have.join(", ")):"",
       (j.gaps||[]).length?h("p",{class:"note gap"},"Not on your resume yet: "+j.gaps.join(", ")):"",
       box);
