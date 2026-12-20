@@ -17,7 +17,9 @@ TAGS = re.compile(r"<[^>]+>")
 LD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
 SEASON = r"(summer|fall|autumn|winter|spring)\s+(20\d\d)"
 BASE = {"strong": 100, "stretch": 50, "adjacent": 0}
-PAUSE = 0.2  # seconds between requests
+PAUSE = 0.2     # seconds between requests
+WD_PAUSE = 1.5  # Workday is stricter: seconds between its pages
+RL = {"workday": 0}  # consecutive Workday boards that were rate limited this run
 BOARDS = [
     ("greenhouse", re.compile(r"https?://(?:job-boards|boards)\.greenhouse\.io/(?!embed)([\w-]+)", re.I)),
     ("lever", re.compile(r"https?://jobs\.lever\.co/([\w.-]+)", re.I)),
@@ -44,9 +46,9 @@ def safe_err(e):
     return msg
 
 
-def get_json(url, params=None, headers=None, body=None):
+def get_json(url, params=None, headers=None, body=None, tries=3):
     err, hdr = None, {**UA, **(headers or {})}
-    for attempt in range(3):
+    for attempt in range(tries):
         try:
             if body is None:
                 r = requests.get(url, params=params, headers=hdr, timeout=45)
@@ -54,14 +56,25 @@ def get_json(url, params=None, headers=None, body=None):
                 r = requests.post(url, json=body, headers=hdr, timeout=45)
             if r.status_code == 404:
                 raise LookupError("404 not found (check the token or URL in config.yaml)")
+            if r.status_code == 429:   # told to slow down: wait as long as the server asks (max 60s), then retry
+                ra = str(r.headers.get("Retry-After", ""))
+                err = requests.HTTPError(f"429 Too Many Requests for url: {url}", response=r)
+                if attempt < tries - 1:
+                    time.sleep(min(60, int(ra) if ra.isdigit() else 10 * 2 ** attempt))
+                continue
             r.raise_for_status()
             return r.json()
         except LookupError:
             raise
         except Exception as e:
             err = e
-            time.sleep(2 * (attempt + 1))
+            if attempt < tries - 1:
+                time.sleep(2 * (attempt + 1))
     raise err
+
+
+def is_transient(err):
+    return bool(re.search(r"\b(429|5\d\d)\b|Timeout|ConnectionError|skipped", err or ""))
 
 
 # ---------- text helpers ----------
@@ -161,24 +174,36 @@ def ashby(slug, name):
 
 
 def workday(host, site, name, queries=("intern", "internship"), max_pages=8):
+    """Returns (jobs, error). Pages already read are kept even if a later page is refused."""
+    if RL["workday"] >= 3:
+        raise RuntimeError("skipped: Workday is rate-limiting this run, will retry next run")
     tenant = host.split(".")[0]
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
-    seen = set()
-    for q in queries:
-        for page in range(max_pages):
-            d = get_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": q})
-            posts = d.get("jobPostings") or []
-            for p in posts:
-                path = p.get("externalPath")
-                if not path or path in seen:
-                    continue
-                seen.add(path)
-                yield mk(f"workday:{tenant}/{site}", name, p.get("title"), f"https://{host}/{site}{path}",
-                         [p.get("locationsText")], "", rel_day(p.get("postedOn")), path,
-                         detail={"kind": "workday", "api": f"{base}{path}"})
-            if len(posts) < 20:
-                break
-            time.sleep(PAUSE)
+    jobs, seen, err = [], set(), None
+    try:
+        for q in queries:
+            for page in range(max_pages):
+                d = get_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": q})
+                posts = d.get("jobPostings") or []
+                for p in posts:
+                    path = p.get("externalPath")
+                    if not path or path in seen:
+                        continue
+                    seen.add(path)
+                    jobs.append(mk(f"workday:{tenant}/{site}", name, p.get("title"), f"https://{host}/{site}{path}",
+                                   [p.get("locationsText")], "", rel_day(p.get("postedOn")), path,
+                                   detail={"kind": "workday", "api": f"{base}{path}"}))
+                if len(posts) < 20:
+                    break
+                time.sleep(WD_PAUSE)
+        RL["workday"] = 0
+    except Exception as e:
+        if "429" in str(e):
+            RL["workday"] += 1
+        if not jobs:
+            raise
+        err = "partial results kept; " + safe_err(e)
+    return jobs, err
 
 
 def simplify(urls):
@@ -228,7 +253,7 @@ def tasks(cfg, env):
     for kind, fn in FETCH.items():
         for slug, name in (s.get(kind) or {}).items():
             yield f"{kind}:{slug}", (lambda fn=fn, slug=slug, name=name: fn(slug, name))
-    for name, w in (s.get("workday") or {}).items():
+    for name, w in ((s.get("workday") or {}) if s.get("workday_enabled", True) else {}).items():
         yield f"workday:{w['host'].split('.')[0]}/{w['site']}", (lambda w=w, name=name: workday(w["host"], w["site"], name))
     aid, key = env.get("ADZUNA_APP_ID"), env.get("ADZUNA_APP_KEY")
     if aid and key and s.get("adzuna_queries"):
@@ -238,7 +263,7 @@ def tasks(cfg, env):
 def gather(it, raw, status, failed, deadline, auto=False):
     for key, fn in it:
         if time.time() > deadline:
-            status.append({"key": key, "ok": False, "fetched": 0, "auto": auto,
+            status.append({"key": key, "ok": False, "fetched": 0, "auto": auto, "transient": True,
                            "error": "skipped: run-time budget reached (will be retried next run)"})
             failed.append(key)
             continue
@@ -248,7 +273,8 @@ def gather(it, raw, status, failed, deadline, auto=False):
         except Exception as e:
             jobs, err = [], safe_err(e)
         raw += [j for j in jobs if j["url"] and j["title"]]
-        status.append({"key": key, "ok": err is None, "fetched": len(jobs), "error": err, "auto": auto})
+        status.append({"key": key, "ok": err is None, "fetched": len(jobs), "error": err, "auto": auto,
+                       "transient": is_transient(err)})
         if err:
             failed.append(key)
         time.sleep(PAUSE)
@@ -355,6 +381,8 @@ def discover(items, cfg, known):
         info[key] = info_
     for key in sorted(cnt, key=lambda k: -cnt[k])[:cfg["sources"].get("discover_max_boards", 100)]:
         kind, a = info[key]
+        if kind == "workday" and not cfg["sources"].get("workday_enabled", True):
+            continue
         if kind == "workday":
             yield key, (lambda a=a: workday(*a))
         else:
@@ -394,6 +422,8 @@ def page_description(page):
 def fetch_detail(j):
     d = j["detail"]
     if d["kind"] == "workday":
+        if RL["workday"] >= 3:
+            return ""
         return rich((get_json(d["api"]).get("jobPostingInfo") or {}).get("jobDescription"))[:10000]
     r = requests.get(j["url"], headers=UA, timeout=15)
     if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
@@ -445,6 +475,7 @@ def run(cfg, prev, env, today=None):
     today = today or datetime.now(timezone.utc).date().isoformat()
     old, first_run = {p["id"]: p for p in prev}, not prev
     deadline = time.time() + cfg.get("max_runtime_minutes", 25) * 60
+    RL["workday"] = 0
     raw, status, failed = [], [], []
     gather(tasks(cfg, env), raw, status, failed, deadline)
     if cfg["sources"].get("discover"):
@@ -491,12 +522,15 @@ def main():
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(data, separators=(",", ":")))
     srcs = data["sources"]
-    bad = [s for s in srcs if not s["ok"] and not s["auto"]]
-    auto_bad = [s for s in srcs if not s["ok"] and s["auto"]]
+    bad = [s for s in srcs if not s["ok"] and not s["auto"] and not s["transient"]]
+    temp = [s for s in srcs if not s["ok"] and s["transient"]]
+    auto_bad = [s for s in srcs if not s["ok"] and s["auto"] and not s["transient"]]
     print(f"{len(data['jobs'])} jobs {data['counts']}; {sum(s['ok'] for s in srcs)} of {len(srcs)} sources ok "
           f"({sum(s['auto'] for s in srcs)} auto-discovered)")
     for s in bad:
         print(f"  FAILED {s['key']}: {s['error']}")
+    for s in temp:
+        print(f"  TEMPORARY (will retry next run) {s['key']}: {s['error']}")
     if auto_bad:
         print(f"  {len(auto_bad)} auto-discovered boards could not be read (informational): "
               + ", ".join(s["key"] for s in auto_bad[:15]))

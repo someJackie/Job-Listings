@@ -178,11 +178,12 @@ fetch("jobs.json?t="+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).the
   let moved=false;   // older versions saved applied jobs as a bare flag; upgrade them to full records
   for(const[id,v]of Object.entries(applied))if(typeof v!=="object"){const j=d.jobs.find(x=>x.id===id);if(j)applied[id]={...snap(j),applied_on:"",desc:""};else delete applied[id];moved=true}
   if(moved)store.set("applied",applied);
-  const bad=d.sources.filter(s=>!s.ok&&!s.auto),auto=d.sources.filter(s=>!s.ok&&s.auto);
+  const bad=d.sources.filter(s=>!s.ok&&!s.auto&&!s.transient),temp=d.sources.filter(s=>!s.ok&&s.transient),auto=d.sources.filter(s=>!s.ok&&s.auto&&!s.transient);
   $("sub").textContent="Updated "+ago(d.generated_at)+". "+d.jobs.length+" roles from the last "+(d.window_days||30)+" days, from "+d.sources.filter(s=>s.ok).length+" sources.";
-  if(bad.length||auto.length){$("health").hidden=false;
-    $("healthSum").textContent=bad.length?bad.length+" source"+(bad.length>1?"s":"")+" needing attention":auto.length+" auto-found board"+(auto.length>1?"s":"")+" could not be read (nothing to fix)";
-    $("healthList").replaceChildren(...bad.map(s=>h("li",{},s.key+": "+s.error)),...auto.map(s=>h("li",{},s.key+" (auto-found, no action needed): "+s.error)))}
+  if(bad.length||temp.length||auto.length){$("health").hidden=false;
+    const pl=(n,w)=>n+" "+w+(n>1?"s":"");
+    $("healthSum").textContent=bad.length?pl(bad.length,"source")+" needing attention":temp.length?pl(temp.length,"source")+" temporarily unavailable, will retry on the next run":pl(auto.length,"auto-found board")+" could not be read (nothing to fix)";
+    $("healthList").replaceChildren(...bad.map(s=>h("li",{},s.key+": "+s.error)),...temp.map(s=>h("li",{},s.key+" (temporary, will retry): "+s.error)),...auto.map(s=>h("li",{},s.key+" (auto-found, no action needed): "+s.error)))}
   render();
 }).catch(()=>{$("sub").textContent="";const e=$("empty");e.hidden=false;e.className="err";e.textContent="Could not load jobs.json. If this is a new setup, run Update job board from the Actions tab."});
 </script>

@@ -5,7 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import radar
 
-radar.PAUSE = 0
+radar.PAUSE = radar.WD_PAUSE = 0
+REAL_GET_JSON = radar.get_json
 TODAY = "2026-12-19"
 radar._today = lambda: date.fromisoformat(TODAY)
 def ago(n): return (date.fromisoformat(TODAY) - timedelta(days=n)).isoformat()
@@ -78,7 +79,7 @@ ROUTES = {"listings.json": SIMPLIFY, "boards/tt/jobs": GH, "api.lever.co/v0/post
           "wday/cxs/nvidia/Site/job/": WD_DETAIL,
           "newco.wd1": {"jobPostings": [wd_post(9, "Logic Design Intern", "Posted Today")]}}
 calls = []
-def fake(url, params=None, headers=None, body=None):
+def fake(url, params=None, headers=None, body=None, **kw):
     calls.append(url)
     for k, v in ROUTES.items():
         if k in url:
@@ -174,8 +175,47 @@ assert not radar.keep(radar.mk("s", "Co", "CPU Design Intern", "https://a.b/1", 
 for t in ["NVIDIA 2027 Internships: Hardware", "Hardware Co-ops", "ASIC Intern"]:
     assert radar.rx(cfg["filters"]["intern_title"]).search(t), t
 assert radar.rel_day("Posted Today") == radar.rel_day("posted today") and radar.rel_day("") == ""
+# --- rate limiting (HTTP 429): honour Retry-After, back off, give up politely ---
+class R:
+    def __init__(s, code, headers=None, data=None): s.status_code, s.headers, s._d = code, headers or {}, data
+    def json(s): return s._d
+    def raise_for_status(s):
+        if s.status_code >= 400: raise radar.requests.HTTPError(f"{s.status_code} error")
+def seq(*rs):
+    it = iter(rs); return lambda *a, **k: next(it)
+sleeps = []; radar.time.sleep = lambda x: sleeps.append(x)
+radar.requests.post = seq(R(429, {"Retry-After": "7"}), R(429), R(200, data={"ok": 1}))
+assert REAL_GET_JSON("https://w/x", body={}) == {"ok": 1} and sleeps == [7, 20], sleeps
+sleeps.clear(); radar.requests.post = seq(R(429), R(429), R(429))
+try: REAL_GET_JSON("https://w/x", body={}); assert False
+except radar.requests.HTTPError as e: assert "429" in str(e) and len(sleeps) == 2, sleeps
+radar.requests.get = seq(R(404)); sleeps.clear()
+try: REAL_GET_JSON("https://w/x"); assert False
+except LookupError: assert not sleeps
+radar.requests.get = fake_get
+# --- Workday partial results survive a later 429; repeated 429s stop the run's Workday calls ---
+def wd_fake(url, params=None, headers=None, body=None, **kw):
+    if "big.wd1" in url:
+        if body["offset"] == 0: return {"jobPostings": [wd_post(i, f"Digital Design Intern {i}", "Posted Today") for i in range(20)]}
+    if "big.wd1" in url or "limited" in url:
+        raise radar.requests.HTTPError("429 Client Error: Too Many Requests for url: " + url)
+    return fake(url, params, headers, body)
+radar.get_json = wd_fake; radar.RL["workday"] = 0
+jobs, err = radar.workday("big.wd1.myworkdayjobs.com", "Site", "Big")
+assert len(jobs) == 20 and err.startswith("partial results kept") and "429" in err and radar.RL["workday"] == 1
+cfg3 = yaml.safe_load(yaml.safe_dump(cfg)); cfg3["sources"]["discover"] = False
+cfg3["sources"]["workday"] = {f"L{i}": {"host": f"limited{i}.wd1.myworkdayjobs.com", "site": "S"} for i in range(5)}
+d7 = radar.run(cfg3, [], {}, TODAY)
+w7 = [x for x in d7["sources"] if x["key"].startswith("workday:")]
+assert [x["ok"] for x in w7] == [False] * 5 and all(x["transient"] for x in w7)
+assert "429" in w7[0]["error"] and "skipped" in w7[3]["error"] and "skipped" in w7[4]["error"], [x["error"] for x in w7]
+assert next(x for x in d7["sources"] if x["key"] == "lever:acme")["transient"] is False
+cfg3["sources"]["workday_enabled"] = False
+d8 = radar.run(cfg3, [], {}, TODAY); assert not any(x["key"].startswith("workday:") for x in d8["sources"])
+assert radar.is_transient("HTTPError: 429 Client Error") and not radar.is_transient("LookupError: 404 not found")
+radar.get_json = fake
 # --- Adzuna: keys never leak ---
-def boom(url, params=None, headers=None, body=None): raise RuntimeError("https://api.adzuna.com/x?app_id=AAA&app_key=BBB&what=q")
+def boom(url, params=None, headers=None, body=None, **kw): raise RuntimeError("https://api.adzuna.com/x?app_id=AAA&app_key=BBB&what=q")
 radar.get_json = boom
 jobs, err = radar.adzuna(["q"], "AAA", "BBB"); assert "BBB" not in err and "AAA" not in err, err
 print("all tests passed")

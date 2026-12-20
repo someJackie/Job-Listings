@@ -45,6 +45,11 @@ The dashboard lists sources that failed. Auto-discovered boards that cannot be r
 
 Optional: a free Adzuna key (developer.adzuna.com) saved as repo secrets `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` adds a general job-search source.
 
+## If Workday shows "429 Too Many Requests"
+That is Workday asking the pipeline to slow down. It now waits and retries, keeps whatever it already read, and stops asking Workday
+after a few refusals in one run; it tries again on the next run, and roles from earlier runs stay on the board meanwhile. The dashboard
+lists these as temporary. If it never succeeds (Workday may refuse GitHub's servers entirely), set `workday_enabled: false` in `config.yaml`.
+
 ## Notes
 - Roles that stay open longer than the window disappear from the board. Raise `max_age_days` to see them.
 - If GitHub pauses the schedule after a long quiet period, re-enable it from the Actions tab.

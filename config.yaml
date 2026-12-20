@@ -44,6 +44,7 @@ sources:
   ashby: {}
   # Workday boards (most large chip companies). host and site come from the careers URL:
   #   https://<host>/<site>/...   e.g. https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  workday_enabled: true   # set to false if Workday keeps refusing requests from GitHub (HTTP 429)
   workday:
     NVIDIA: {host: nvidia.wd5.myworkdayjobs.com, site: NVIDIAExternalCareerSite}
     Intel: {host: intel.wd1.myworkdayjobs.com, site: External}
