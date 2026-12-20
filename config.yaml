@@ -2,7 +2,7 @@
 
 filters:
   max_age_days: 30                # only roles posted (or first seen, if undated) in the last N days
-  terms: ["Summer 2027"]          # postings that name a different season/year are dropped
+  terms: ["Summer 2027", "Spring 2027", "Fall 2027", "Autumn 2027"] # target internship/co-op terms
   intern_title: '\b(intern|interns|internships?|co-?ops?|apprentice(ship)?s?)\b'
   exclude_title: '(?<!\w)(senior|sr\.?|staff|principal|manager|director|ph\.?d|master|msc|mba|new grad|new college grad|postdoc|high school)(?!\w)'
   # A job is dropped only if ALL its locations match one of these words.
@@ -23,7 +23,7 @@ sources:
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/main/.github/scripts/listings.json
 
-  # AUTO-DISCOVERY: whenever a relevant internship links to a Greenhouse, Lever, Ashby or Workday
+  # AUTO-DISCOVERY: whenever a relevant internship/co-op links to a supported public ATS board
   # board, that company's entire board is read too. Boards found this way that cannot be read are
   # listed separately on the dashboard and need no action.
   discover: true
@@ -42,6 +42,7 @@ sources:
     neuralink: Neuralink
   lever: {}
   ashby: {}
+  smartrecruiters: {}  # public Posting API boards can also be discovered from supported source links
   # Workday boards (most large chip companies). host and site come from the careers URL:
   #   https://<host>/<site>/...   e.g. https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
   workday_enabled: false   # set to false if Workday keeps refusing requests from GitHub (HTTP 429)
@@ -63,6 +64,12 @@ sources:
   remotive: true
   jobicy: true
   jobicy_max_pages: 5
+  # USAJOBS is optional: request an API key and set USAJOBS_API_KEY and USAJOBS_USER_AGENT secrets.
+  # Searches official open federal announcements for student internship/co-op keywords.
+  usajobs_queries: ["engineering intern", "hardware intern", "electrical engineering intern",
+    "computer engineering intern", "electronics intern", "ASIC intern", "FPGA intern",
+    "engineering co-op", "electrical co-op", "computer engineering co-op",
+    "student trainee engineering", "student trainee electrical engineering", "student trainee computer engineering"]
 
 scoring:
   min_relevance: 40        # below this a job is not "in your field" (it may still be hardware/PCB)

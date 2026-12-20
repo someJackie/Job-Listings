@@ -15,7 +15,6 @@ OUT = ROOT / "site" / "jobs.json"
 UA = {"User-Agent": "internship-radar (personal job board)"}
 TAGS = re.compile(r"<[^>]+>")
 LD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
-SEASON = r"(summer|fall|autumn|winter|spring)\s+(20\d\d)"
 BASE = {"strong": 100, "stretch": 50, "adjacent": 0}
 PAUSE = 0.2     # seconds between requests
 WD_PAUSE = 1.5  # Workday is stricter: seconds between its pages
@@ -24,6 +23,7 @@ BOARDS = [
     ("greenhouse", re.compile(r"https?://(?:job-boards|boards)\.greenhouse\.io/(?!embed)([\w-]+)", re.I)),
     ("lever", re.compile(r"https?://jobs\.lever\.co/([\w.-]+)", re.I)),
     ("ashby", re.compile(r"https?://jobs\.ashbyhq\.com/([\w.-]+)", re.I)),
+    ("smartrecruiters", re.compile(r"https?://(?:jobs|careers)\.smartrecruiters\.com/([\w.-]+)", re.I)),
 ]
 WD = re.compile(r"https?://([\w-]+\.wd\d+\.myworkdayjobs\.com)/(?:[a-z]{2}-[A-Z]{2}/)?([\w%-]+)/", re.I)
 
@@ -108,6 +108,17 @@ def day(v):
         return ""
 
 
+def seasons(text, body=False):
+    found = set()
+    pat = re.compile(r"(?:(summer|fall|autumn|winter|spring)\s+(20\d\d)|(20\d\d)\s+(summer|fall|autumn|spring|winter))", re.I)
+    for m in pat.finditer(text or ""):
+        season, year = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        if body and not re.search(r"intern\w*|co-?op|term|session|program|cohort", (text or "")[m.end():m.end() + 60], re.I):
+            continue
+        found.add(f"{season.lower()} {year}")
+    return found
+
+
 def _today():
     return datetime.now(timezone.utc).date()
 
@@ -171,6 +182,57 @@ def ashby(slug, name):
                  [j.get("location")] + sec, j.get("descriptionPlain") or j.get("descriptionHtml"),
                  day(j.get("publishedAt")), j.get("id"), j.get("department") or j.get("team"),
                  intern=(j.get("employmentType") == "Intern"))
+
+
+def smartrecruiters(slug, name, max_pages=5):
+    """Read a company's public SmartRecruiters Posting API, with bounded pagination."""
+    offset, total, jobs = 0, None, []
+    for _ in range(max_pages):
+        d = get_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings",
+                     {"limit": 100, "offset": offset})
+        rows = d.get("content", [])
+        total = int(d.get("totalFound", 0))
+        for j in rows:
+            loc = j.get("location") or {}
+            location = ", ".join(x for x in (loc.get("city"), loc.get("region"), loc.get("country")) if x)
+            identifier = (j.get("company") or {}).get("name") or name
+            url = f"https://jobs.smartrecruiters.com/{slug}/{j.get('id')}"
+            yield mk(f"smartrecruiters:{slug}", identifier, j.get("name"), url, [location],
+                     "", day(j.get("releasedDate")), j.get("id"),
+                     (j.get("department") or {}).get("label", ""),
+                     intern="intern" in ((j.get("typeOfEmployment") or {}).get("label", "").lower()) or "co-op" in ((j.get("typeOfEmployment") or {}).get("label", "").lower()),
+                     detail={"kind": "smartrecruiters", "api": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{j.get('id')}"})
+        offset += len(rows)
+        if not rows or offset >= total:
+            break
+        time.sleep(PAUSE)
+
+
+def usajobs(queries, api_key, email, max_pages=3):
+    """Use USAJOBS' registered Search API for open public federal opportunities."""
+    headers = {"Host": "data.usajobs.gov", "User-Agent": email, "Authorization-Key": api_key}
+    jobs = []
+    for q in queries:
+        for page in range(1, max_pages + 1):
+            data = get_json("https://data.usajobs.gov/api/Search",
+                            {"Keyword": q, "DatePosted": 60, "ResultsPerPage": 100,
+                             "Page": page, "Fields": "Full"}, headers=headers)
+            result = data.get("SearchResult") or {}
+            rows = result.get("SearchResultItems") or []
+            for row in rows:
+                j = row.get("MatchedObjectDescriptor") or {}
+                details = ((j.get("UserArea") or {}).get("Details") or {})
+                text = " ".join(str(details.get(k) or "") for k in ("JobSummary", "MajorDuties", "Education", "Requirements"))
+                locations = [j.get("PositionLocationDisplay") or ""]
+                url = j.get("PositionURI")
+                jobs.append(mk("usajobs", j.get("OrganizationName"), j.get("PositionTitle"), url,
+                               locations, text, day(j.get("PublicationStartDate")), j.get("MatchedObjectId"),
+                               j.get("DepartmentName"), intern=True))
+            if page >= int(((result.get("UserArea") or {}).get("NumberOfPages")) or 1) or not rows:
+                break
+            time.sleep(1)
+        time.sleep(1)
+    return jobs
 
 
 def workday(host, site, name, queries=("intern", "internship"), max_pages=8):
@@ -251,7 +313,8 @@ def arbeitnow(pages=3):
         for j in rows:
             yield mk("arbeitnow", j.get("company_name"), j.get("title"), j.get("url"),
                      [j.get("location")], j.get("description"), day(j.get("created_at")),
-                     j.get("slug") or j.get("url"), j.get("tags", []))
+                     j.get("slug") or j.get("url"), ", ".join(j.get("tags") or []),
+                     intern=any(re.search(r"intern|co-?op", x, re.I) for x in (j.get("job_types") or [])))
         if not data.get("links", {}).get("next"):
             break
 
@@ -262,31 +325,34 @@ def remotive():
     for j in data.get("jobs", []):
         yield mk("remotive", j.get("company_name"), j.get("title"), j.get("url"),
                  [j.get("candidate_required_location")], j.get("description"), day(j.get("publication_date")),
-                 j.get("id"), j.get("category"))
+                 j.get("id"), j.get("category"), intern="intern" in (j.get("job_type") or "").lower())
 
 
 def jobicy(max_pages=5):
     """Read Jobicy's public remote-jobs API at the documented twice-daily cadence."""
-    cursor, seen = None, set()
-    for _ in range(max_pages):
-        params = {"count": 100, "type": "internship", "order": "newest"}
-        if cursor:
-            params["cursor"] = cursor
-        data = get_json("https://jobicy.com/api/jobs", params)
-        for j in data.get("jobs", []):
-            jid = str(j.get("id") or j.get("url"))
-            if jid in seen:
-                continue
-            seen.add(jid)
-            yield mk("jobicy", j.get("companyName"), j.get("jobTitle"), j.get("url"),
-                     [j.get("jobGeo")], j.get("jobDescription"), day(j.get("pubDate")),
-                     jid, ", ".join(j.get("jobIndustry") or []))
-        cursor = data.get("nextCursor")
-        if not cursor:
-            break
+    seen = set()
+    for filter_ in ({"type": "internship"}, {"tag": "co-op"}):
+        cursor = None
+        for _ in range(max_pages):
+            params = {"count": 100, "order": "newest", **filter_}
+            if cursor:
+                params["cursor"] = cursor
+            data = get_json("https://jobicy.com/api/jobs", params)
+            for j in data.get("jobs", []):
+                jid = str(j.get("id") or j.get("url"))
+                if jid in seen:
+                    continue
+                seen.add(jid)
+                yield mk("jobicy", j.get("companyName"), j.get("jobTitle"), j.get("url"),
+                         [j.get("jobGeo")], j.get("jobDescription"), day(j.get("pubDate")),
+                         jid, ", ".join(j.get("jobIndustry") or []),
+                         intern=filter_.get("type") == "internship" or filter_.get("tag") == "co-op")
+            cursor = data.get("nextCursor")
+            if not cursor:
+                break
 
 
-FETCH = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby}
+FETCH = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
 
 
 def tasks(cfg, env):
@@ -307,6 +373,9 @@ def tasks(cfg, env):
         yield "remotive", remotive
     if s.get("jobicy"):
         yield "jobicy", lambda: jobicy(s.get("jobicy_max_pages", 5))
+    key, email = env.get("USAJOBS_API_KEY"), env.get("USAJOBS_USER_AGENT")
+    if key and email and s.get("usajobs_queries"):
+        yield "usajobs", lambda: usajobs(s["usajobs_queries"], key, email)
 
 
 def gather(it, raw, status, failed, deadline, auto=False):
@@ -359,9 +428,7 @@ def keep(j, cfg):
         if not allowed & {x.lower() for x in j["terms"]}:
             return False
     else:
-        seen = {f"{a.lower()} {b}" for a, b in re.findall(SEASON, t, re.I)}
-        seen |= {f"{a.lower()} {b}" for a, b, _ in re.findall(
-            SEASON + r"\s+(intern\w*|co-?op|term|session|program|cohort)", j["text"][:3000], re.I)}
+        seen = seasons(t) | seasons(j["text"][:3000], body=True)
         if seen and not allowed & seen:
             return False
     excl = r"\b(" + "|".join(re.escape(w) for w in f["exclude_locations"]) + r")\b"
@@ -410,8 +477,6 @@ def discover(items, cfg, known):
     """Yield fetch tasks for company boards that relevant listings link to."""
     cnt, info = {}, {}
     for it in items:
-        if it["sc"]["tier"] == "adjacent":
-            continue
         j = it["j"]
         for kind, pat in BOARDS:
             m = pat.match(j["url"])
@@ -424,6 +489,8 @@ def discover(items, cfg, known):
                 continue
             key = f"workday:{m.group(1).split('.')[0]}/{m.group(2)}"
             info_ = ("workday", (m.group(1), m.group(2), j["company"]))
+        if it["sc"]["tier"] == "adjacent" and kind != "smartrecruiters":
+            continue
         if key.lower() in known:
             continue
         cnt[key] = cnt.get(key, 0) + 1
@@ -435,7 +502,8 @@ def discover(items, cfg, known):
         if kind == "workday":
             yield key, (lambda a=a: workday(*a))
         else:
-            yield key, (lambda kind=kind, a=a: FETCH[kind](*a))
+            fn = smartrecruiters if kind == "smartrecruiters" else FETCH[kind]
+            yield key, (lambda fn=fn, a=a: fn(*a))
 
 
 def find_posting(o):
@@ -474,6 +542,10 @@ def fetch_detail(j):
         if RL["workday"] >= 3:
             return ""
         return rich((get_json(d["api"]).get("jobPostingInfo") or {}).get("jobDescription"))[:10000]
+    if d["kind"] == "smartrecruiters":
+        post = get_json(d["api"])
+        sections = ((post.get("jobAd") or {}).get("sections") or {})
+        return rich("\n".join(str((v or {}).get("text") or "") for v in sections.values()))[:10000]
     r = requests.get(j["url"], headers=UA, timeout=15)
     if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
         return ""

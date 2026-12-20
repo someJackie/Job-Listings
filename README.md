@@ -1,7 +1,7 @@
 # Internship Radar
 
-A personal job board that refreshes itself twice a day. It pulls internship listings from many
-sources, keeps only roles from the last 30 days, scores them against your profile, and publishes one
+A personal job board that refreshes itself twice a day. It pulls internship and co-op listings for
+Summer, Spring, and Fall 2027 from many sources, keeps recently posted roles, scores them against your profile, and publishes one
 page where each role has an Apply button and a Details view.
 
 Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, with skills you do not have yet listed as gaps),
@@ -9,17 +9,20 @@ Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, wit
 
 ## Where listings come from
 - Simplify's Summer 2027 internship list.
-- Company boards on Greenhouse, Lever, Ashby and Workday. The ones listed in `config.yaml` are always read.
-  In addition, any company with a relevant internship has its whole board read automatically (auto-discovery),
+- Company boards on Greenhouse, Lever, Ashby, SmartRecruiters, and Workday. The ones listed in `config.yaml` are always read.
+  In addition, any company with a relevant internship or co-op has its whole supported board read automatically (auto-discovery),
   so coverage grows without you adding anything.
 - Optional: Adzuna job search (free key, see below).
 
 - Public job-board APIs from Arbeitnow, Remotive, and Jobicy add another set of listings. They are checked on the same twice-daily schedule,
   filtered through the same internship and hardware-role rules, and keep their source links visible on the dashboard.
+- SmartRecruiters public postings are read for companies surfaced by supported source links, with bounded pagination.
+- Optional USAJOBS API support adds federal student engineering, hardware, and co-op postings. It needs a registered API key and the email
+  used to request it, stored as repository secrets `USAJOBS_API_KEY` and `USAJOBS_USER_AGENT`.
 
 These sources broaden coverage but cannot guarantee every opening. They expose listings made available through published APIs;
 the pipeline does not scrape job-search pages or bypass access controls. They can be turned off individually in `config.yaml`.
-Remotive and Jobicy focus on remote jobs; Arbeitnow includes many European listings.
+Remotive and Jobicy focus on remote jobs; Arbeitnow includes many European listings. USAJOBS has separate API registration requirements.
 
 ## One-time setup (about 10 minutes)
 1. On GitHub, create a **public** repository (free GitHub Pages needs a public repo) and upload every file in this folder, keeping the folder structure (including the hidden `.github` folder).
@@ -37,7 +40,7 @@ delete the repository and create a new one with these files. Roles you already m
 
 ## Job descriptions and privacy
 Descriptions are never written to the website or the repo. The pipeline reads a posting only to score it, then discards the text.
-- **Details** fetches the description from the company's own job board (Greenhouse or Lever) when you click it. Other sources, such as Workday, have none here, so open the posting with Apply.
+- **Details** fetches the description from Greenhouse or Lever when you click it. For other sources, open the posting from its link.
 - **Mark applied** saves that description in your browser. The Applied tab keeps it after the posting closes.
 - If it could not be fetched, use **Add description** on the Applied tab and paste it in from the posting.
 - **Export applied jobs** downloads one file with every applied role and its description. Do this now and then as a backup, because browser storage can be cleared and does not sync between devices.
@@ -47,6 +50,7 @@ Descriptions are never written to the website or the repo. The pipeline reads a 
 Everything lives in `config.yaml`: how many days back to look (`max_age_days`), companies to watch, target terms, and which
 skills count as "on your resume" (`have: true/false`).
 To add a company, find its board URL (`boards.greenhouse.io/<token>`, `jobs.lever.co/<token>`, `jobs.ashbyhq.com/<token>`,
+`jobs.smartrecruiters.com/<company>`,
 or a Workday address like `https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite`) and add it.
 The dashboard lists sources that failed. Auto-discovered boards that cannot be read are shown separately and need no action.
 
@@ -54,6 +58,8 @@ Optional: a free Adzuna key (developer.adzuna.com) saved as repo secrets `ADZUNA
 
 For more direct employer coverage, add companies to the Greenhouse, Lever, or Ashby lists, and to Workday only when its board is responding.
 Listings from the enabled APIs can also trigger existing ATS board discovery for Greenhouse, Lever, Ashby, and Workday.
+To use federal listings, request a key from the [USAJOBS developer site](https://developer.usajobs.gov/), then set the two secrets above.
+The API returns open announcements, and the dashboard keeps the official USAJOBS announcement URL as the destination.
 
 ## If Workday shows "429 Too Many Requests"
 That is Workday asking the pipeline to slow down. It now waits and retries, keeps whatever it already read, and stops asking Workday
