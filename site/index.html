@@ -35,6 +35,8 @@ h3{font-size:1.02rem;margin:0;line-height:1.35}
 .apply{display:block;text-align:center;text-decoration:none;font-weight:600;background:var(--accent);color:var(--on-accent);padding:8px 14px;border-radius:6px}
 .link{font:inherit;font-size:.85rem;background:none;border:0;color:var(--mute);cursor:pointer;padding:2px;text-decoration:underline}
 .desc{white-space:pre-wrap;font:inherit;font-size:.9rem;margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.edit{display:block;width:100%;margin-top:10px;font:inherit;font-size:.9rem;padding:8px 10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:6px}
+.edit[hidden],.link[hidden]{display:none}
 .msg{color:var(--warn);font-size:.9rem;margin:0 0 10px}
 .hint{color:var(--mute);font-size:.9rem;margin:0 0 12px}
 .empty,.err{padding:28px 4px;color:var(--mute)}
@@ -54,7 +56,7 @@ details{margin-top:28px;color:var(--mute);font-size:.9rem}
   <button class="tab" id="export" type="button" hidden>Export applied jobs</button>
 </div>
 <p class="msg" id="msg" hidden></p>
-<p class="hint" id="hint" hidden>Saved in this browser only, with each job description, so you keep it after the posting closes. Use Export to get a backup file.</p>
+<p class="hint" id="hint" hidden>Saved in this browser only, never on the website. The description is copied from the company's job board when you mark a role as applied, so you keep it after the posting closes. If that is not possible, use Add description to paste it in. Use Export for a backup file.</p>
 <ul id="list"></ul>
 <p class="empty" id="empty" hidden></p>
 <p><button class="link" id="restore" hidden></button></p>
@@ -66,8 +68,28 @@ const EMPTY={strong:"No strong-fit roles right now. New listings are checked twi
 const store={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
 const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a))e.setAttribute(n,v);for(const c of k.flat())if(c!==""&&c!=null)e.append(c);return e};
 const $=id=>document.getElementById(id);
-let data={jobs:[],sources:[],generated_at:""},tab="strong",applied=store.get("applied",{}),hidden=store.get("hidden",{}),descs=null;
-const loadDescs=()=>descs?Promise.resolve(descs):fetch("descriptions.json?t="+Date.now()).then(r=>r.ok?r.json():{}).catch(()=>({})).then(d=>(descs=d));
+let data={jobs:[],sources:[],generated_at:""},tab="strong",applied=store.get("applied",{}),hidden=store.get("hidden",{});
+const live={};
+function toText(s){   // company boards return HTML (Greenhouse entity-escapes it); turn it into readable text
+  const ta=document.createElement("textarea");ta.innerHTML=String(s||"");
+  const doc=new DOMParser().parseFromString(ta.value,"text/html");
+  doc.querySelectorAll("li").forEach(e=>e.prepend("\n- "));
+  doc.querySelectorAll("p,div,h1,h2,h3,h4,h5,h6,ul,ol,tr,br").forEach(e=>e.append("\n"));
+  return(doc.body.textContent||"").replace(/[ \t\r]+/g," ").replace(/ ?\n ?/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+async function fetchDesc(j){   // read straight from the company's own board, from this browser; "" if not possible
+  if(j.id in live)return live[j.id];
+  const r=j.ref;let text="";
+  try{
+    if(r&&(r.kind==="greenhouse"||r.kind==="lever")){
+      const b=encodeURIComponent(r.board),i=encodeURIComponent(r.jid);
+      const res=await fetch(r.kind==="greenhouse"?`https://boards-api.greenhouse.io/v1/boards/${b}/jobs/${i}`:`https://api.lever.co/v0/postings/${b}/${i}`);
+      if(res.ok){const x=await res.json();
+        text=toText(r.kind==="greenhouse"?x.content:[x.descriptionPlain,...(x.lists||[]).map(l=>"<p>"+l.text+"</p>"+l.content),x.additionalPlain].filter(Boolean).join("\n"))}
+    }
+  }catch{}
+  return(live[j.id]=text);
+}
 const safe=u=>/^https?:\/\//i.test(u)?u:"#";
 const ago=iso=>{const m=Math.max(0,(Date.now()-Date.parse(iso))/6e4);return m<90?Math.round(m)+" minutes ago":m<2880?Math.round(m/60)+" hours ago":Math.round(m/1440)+" days ago"};
 const age=d=>(Date.parse((data.generated_at||new Date().toISOString()).slice(0,10))-Date.parse(d))/864e5;
@@ -98,27 +120,35 @@ function row(j){
   const det=h("button",{class:"link",type:"button"},"Details");
   det.onclick=async()=>{
     if(box.hidden){
-      if(!box.textContent){const d=await loadDescs();box.textContent=j.desc||(d[j.id]||{}).d||"No description was available for this posting. Open the posting to read it."}
+      if(!box.textContent)box.textContent=j.desc||await fetchDesc(j)||"The description cannot be shown here for this posting. Open it with Apply to read it.";
       box.hidden=false;det.textContent="Hide details";
     }else{box.hidden=true;det.textContent="Details"}
   };
   const ap=h("button",{class:"link",type:"button"},applied[j.id]?"Undo applied":"Mark applied");
   ap.onclick=async()=>{
     if(applied[j.id])delete applied[j.id];
-    else{const d=await loadDescs();applied[j.id]={...snap(j),applied_on:new Date().toISOString().slice(0,10),desc:j.desc||(d[j.id]||{}).d||""}}
-    msg(store.set("applied",applied)?"":"Your browser would not save this (storage full or blocked). Use Export on the Applied tab to keep a copy.");
+    else{const desc=j.desc||await fetchDesc(j);applied[j.id]={...snap(j),applied_on:new Date().toISOString().slice(0,10),desc};
+      if(!desc)msg("Saved, but without a description: it cannot be read from here for this posting. Open the Applied tab and use Add description to paste it in.")}
+    if(!store.set("applied",applied))msg("Your browser would not save this (storage full or blocked). Use Export on the Applied tab to keep a copy.");
     render();
   };
   const side=h("div",{class:"side"},h("a",{class:"apply",href:safe(j.url),target:"_blank",rel:"noopener noreferrer"},"Apply"),ap,det);
-  if(tab!=="applied"){const x=h("button",{class:"link",type:"button"},"Hide");x.onclick=()=>{hidden[j.id]=1;store.set("hidden",hidden);render()};side.append(x)}
-  return h("li",{class:"job "+j.tier},
-    h("div",{class:"main"},
+  const main=h("div",{class:"main"},
       h("h3",{},j.title,fresh?h("span",{class:"new"},"New"):""),
       h("p",{class:"meta"},h("b",{},j.company),bits.filter(Boolean).length?" \u2013 "+bits.filter(Boolean).join(", "):""),
       (j.have||[]).length?h("p",{class:"note"},"On your resume: "+j.have.join(", ")):"",
       (j.gaps||[]).length?h("p",{class:"note gap"},"Not on your resume yet: "+j.gaps.join(", ")):"",
-      box),
-    side);
+      box);
+  if(tab!=="applied"){const x=h("button",{class:"link",type:"button"},"Hide");x.onclick=()=>{hidden[j.id]=1;store.set("hidden",hidden);render()};side.append(x)}
+  else{
+    const ta=h("textarea",{class:"edit",rows:"10",placeholder:"Paste the job description here",hidden:"","aria-label":"Job description"});
+    const sv=h("button",{class:"link",type:"button",hidden:""},"Save description");
+    const ed=h("button",{class:"link",type:"button"},j.desc?"Edit description":"Add description");
+    ed.onclick=()=>{ta.value=j.desc||"";ta.hidden=sv.hidden=false;ta.focus()};
+    sv.onclick=()=>{applied[j.id].desc=ta.value.trim();msg(store.set("applied",applied)?"":"Your browser would not save this. Use Export to keep a copy.");render()};
+    side.append(ed);main.append(ta,sv);
+  }
+  return h("li",{class:"job "+j.tier},main,side);
 }
 function render(){
   const q=$("q").value.trim().toLowerCase(),by=$("sort").value;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Internship Radar: fetch listings, filter and score them against config.yaml,
-write site/jobs.json (the board) and site/descriptions.json (job descriptions)."""
+write site/jobs.json. Job descriptions are used for scoring only and are never published."""
 import hashlib, html, json, os, re, sys, time
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -12,7 +12,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "site" / "jobs.json"
-DESC_OUT = ROOT / "site" / "descriptions.json"
 UA = {"User-Agent": "internship-radar (personal job board)"}
 TAGS = re.compile(r"<[^>]+>")
 LD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
@@ -116,14 +115,14 @@ def rel_day(s):
 
 
 def mk(source, company, title, url, locs, text="", posted="", jid="", category="",
-       degrees=(), terms=(), intern=False, detail=None):
+       degrees=(), terms=(), intern=False, detail=None, ref=None):
     desc = rich(text)[:10000]
     return {
         "id": hashlib.sha1(f"{source}|{jid or url}".encode()).hexdigest()[:16],
         "source": source, "company": clean(company), "title": clean(title), "url": url or "",
         "locations": [clean(l) for l in locs if l and clean(l)],
         "desc": desc, "text": collapse(desc)[:8000], "posted": posted, "category": category or "",
-        "degrees": list(degrees or []), "terms": list(terms or []), "intern": bool(intern), "detail": detail,
+        "degrees": list(degrees or []), "terms": list(terms or []), "intern": bool(intern), "detail": detail, "ref": ref,
     }
 
 
@@ -134,7 +133,8 @@ def greenhouse(token, name):
         dept = ", ".join(x.get("name", "") for x in j.get("departments") or [])
         yield mk(f"greenhouse:{token}", name, j.get("title"), j.get("absolute_url"),
                  [(j.get("location") or {}).get("name")], j.get("content"),
-                 day(j.get("first_published") or j.get("updated_at")), j.get("id"), dept)
+                 day(j.get("first_published") or j.get("updated_at")), j.get("id"), dept,
+                 ref={"kind": "greenhouse", "board": token, "jid": str(j.get("id"))})
 
 
 def lever(slug, name):
@@ -145,7 +145,8 @@ def lever(slug, name):
         yield mk(f"lever:{slug}", name, j.get("text"), j.get("applyUrl") or j.get("hostedUrl"),
                  c.get("allLocations") or [c.get("location")], text, day(j.get("createdAt")),
                  j.get("id"), c.get("team") or c.get("department"),
-                 intern=(c.get("commitment") or "").lower().startswith("intern"))
+                 intern=(c.get("commitment") or "").lower().startswith("intern"),
+                 ref={"kind": "lever", "board": slug, "jid": str(j.get("id"))})
 
 
 def ashby(slug, name):
@@ -400,37 +401,48 @@ def fetch_detail(j):
     return page_description(r.text[:2_000_000])
 
 
-def enrich(items, prev_descs, cfg, today):
-    """Fill in descriptions for listings that have none. Returns {id: {"d","on"}} for new attempts."""
+SCORE_KEYS = ("tier", "rel", "fit", "score", "tags", "have", "gaps")
+
+
+def enrich(items, old, cfg, today):
+    """Read the posting page of listings that have no description, so they can be scored properly.
+    Only the resulting score is kept (never the text): each record notes whether its page was read."""
     e = cfg.get("enrich", {})
     cap, stop = e.get("max_per_run", 80), time.time() + e.get("time_budget_seconds", 420)
-    retry = (date.fromisoformat(today) - timedelta(days=e.get("retry_days", 7))).isoformat()
-    tried, n = {}, 0
+    d = date.fromisoformat(today)
+    retry = (d - timedelta(days=e.get("retry_days", 7))).isoformat()
+    refresh = (d - timedelta(days=e.get("refresh_days", 14))).isoformat()
+    n = 0
     for it in sorted(items, key=lambda i: -i["sc"]["score"]):
         j = it["j"]
         if j["text"] or not j["detail"]:
             continue
-        c = prev_descs.get(j["id"]) or {}
-        if c.get("d"):
-            j["desc"], j["text"] = c["d"], collapse(c["d"])[:8000]
+        p = old.get(j["id"]) or {}
+        if p.get("page") == "read":
+            it["reuse"] = p
+            if p.get("page_on", "") >= refresh:
+                continue
+        elif p.get("page") == "failed" and p.get("page_on", "") >= retry:
+            it["page"], it["page_on"] = "failed", p["page_on"]
             continue
-        if c.get("on", "") >= retry or n >= cap or time.time() > stop:
+        if n >= cap or time.time() > stop:
             continue
         n += 1
         try:
-            d = fetch_detail(j)
+            text = fetch_detail(j)
         except Exception:
-            d = ""
-        tried[j["id"]] = {"d": d, "on": today}
-        if d:
-            j["desc"], j["text"] = d, collapse(d)[:8000]
+            text = ""
+        if text:
+            j["desc"], j["text"] = text, collapse(text)[:8000]
+            it["page"], it["page_on"] = "read", today
+            it.pop("reuse", None)
+        elif "reuse" not in it:
+            it["page"], it["page_on"] = "failed", today
         time.sleep(PAUSE)
-    return tried
 
 
-def run(cfg, prev, env, today=None, prev_descs=None):
+def run(cfg, prev, env, today=None):
     today = today or datetime.now(timezone.utc).date().isoformat()
-    prev_descs = prev_descs or {}
     old, first_run = {p["id"]: p for p in prev}, not prev
     deadline = time.time() + cfg.get("max_runtime_minutes", 25) * 60
     raw, status, failed = [], [], []
@@ -440,33 +452,29 @@ def run(cfg, prev, env, today=None, prev_descs=None):
         found = prefilter(raw, cfg, today, old, first_run, use_age=False)
         gather(discover(found, cfg, known), raw, status, failed, deadline, auto=True)
     items = prefilter(raw, cfg, today, old, first_run)
-    tried = enrich(items, prev_descs, cfg, today)
-    for it in items:
-        it["sc"] = score(it["j"], cfg) or it["sc"]
-    out, descs = [], {}
+    enrich(items, old, cfg, today)
+    out = []
     for it in items:
         j = it["j"]
+        if "reuse" in it:
+            p = it["reuse"]
+            sc, page = {k: p[k] for k in SCORE_KEYS}, {"page": p["page"], "page_on": p["page_on"]}
+        else:
+            sc = score(j, cfg) or it["sc"]
+            page = {"page": it["page"], "page_on": it["page_on"]} if "page" in it else {}
         out.append({k: j[k] for k in ("id", "source", "company", "title", "url", "locations", "posted")}
-                   | it["sc"] | {"first_seen": it["first"], "last_seen": today})
-        d = j["desc"]
-        if d or j["id"] in tried:   # jobs skipped for lack of budget get no entry, so they are tried next run
-            pd = prev_descs.get(j["id"]) or {}
-            descs[j["id"]] = {"d": d, "on": pd["on"] if pd.get("d") == d and d else today}
+                   | ({"ref": j["ref"]} if j["ref"] else {}) | sc | page
+                   | {"first_seen": it["first"], "last_seen": today})
     ids = {o["id"] for o in out}
     delta = timedelta(days=cfg["filters"].get("max_age_days", 30))
     oldest = (date.fromisoformat(today) - delta).isoformat()
     cutoff = (date.fromisoformat(today) - timedelta(days=cfg.get("carry_days", 7))).isoformat()
-    for p in prev:
-        if (p["source"] in failed and p["id"] not in ids and p.get("last_seen", "") >= cutoff
-                and (p.get("posted") or p["first_seen"]) >= oldest):
-            out.append(p)
-            if p["id"] in prev_descs:
-                descs[p["id"]] = prev_descs[p["id"]]
+    out += [p for p in prev if p["source"] in failed and p["id"] not in ids and p.get("last_seen", "") >= cutoff
+            and (p.get("posted") or p["first_seen"]) >= oldest]
     out.sort(key=lambda o: (-o["score"], o["company"].lower(), o["title"]))
     counts = {t: sum(o["tier"] == t for o in out) for t in BASE}
-    data = {"generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    return {"generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "window_days": cfg["filters"].get("max_age_days", 30), "sources": status, "counts": counts, "jobs": out}
-    return data, descs
 
 
 def load(path, default):
@@ -479,10 +487,9 @@ def load(path, default):
 def main():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
     prev = load(OUT, {}).get("jobs", [])
-    data, descs = run(cfg, prev, os.environ, prev_descs=load(DESC_OUT, {}))
+    data = run(cfg, prev, os.environ)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(data, separators=(",", ":")))
-    DESC_OUT.write_text(json.dumps(descs, separators=(",", ":")))
     srcs = data["sources"]
     bad = [s for s in srcs if not s["ok"] and not s["auto"]]
     auto_bad = [s for s in srcs if not s["ok"] and s["auto"]]

@@ -97,7 +97,7 @@ def fake_get(url, **kw):
 radar.requests.get = fake_get
 
 def titles(d, tier): return {j["title"] for j in d["jobs"] if j["tier"] == tier}
-d, descs = radar.run(cfg, [], {}, TODAY)
+d = radar.run(cfg, [], {}, TODAY)
 by = {j["title"]: j for j in d["jobs"]}
 tier = {t: j["tier"] for t, j in by.items()}
 
@@ -122,8 +122,8 @@ assert tier["NVIDIA 2027 Internships: Hardware ASIC Design"] == "strong"
 assert tier["NVIDIA 2027 Internships: Hardware Physical Design / VLSI"] == "stretch"
 assert by["NVIDIA 2027 Internships: Hardware ASIC Design"]["posted"] == ago(3)
 assert radar.rel_day("Posted 30+ Days Ago") == ago(31) and radar.rel_day("Posted 5 Days Ago") == ago(5)
-wid = by["NVIDIA 2027 Internships: Hardware ASIC Design"]["id"]
-assert "- Synthesis" in descs[wid]["d"] and "RTL Design and HDL, Verilog" in descs[wid]["d"]
+nv = by["NVIDIA 2027 Internships: Hardware ASIC Design"]
+assert nv["page"] == "read" and "Synthesis" in nv["tags"]      # description was read and used for scoring
 # --- discovery: boards linked from relevant listings are read; unreadable ones are marked auto ---
 st = {s["key"]: s for s in d["sources"]}
 assert st["lever:acme"]["ok"] and not st["lever:acme"]["auto"]
@@ -132,35 +132,40 @@ assert st["workday:newco/Careers"]["auto"] and st["workday:newco/Careers"]["ok"]
 assert st["greenhouse:autoco"]["auto"] and not st["greenhouse:autoco"]["ok"]
 assert sum(k.lower() == "lever:acme" for k in st) == 1          # configured board is not fetched twice
 assert not any(s["key"].startswith("lever:") and s["auto"] for s in d["sources"])
-# --- enrichment: plain career page read once for a description, then scored with it ---
-v = by["Verification Intern"]; assert v["tier"] == "stretch" and "UVM" in v["gaps"], v
-assert "SystemVerilog testbenches" in descs[v["id"]]["d"]
-# --- descriptions: formatting kept, entities decoded ---
-cid = by["CPU Design Intern"]["id"]
-assert "SystemVerilog & verify" in descs[cid]["d"] and "- Python" in descs[cid]["d"], descs[cid]["d"]
-assert descs[cid]["d"].count("\n") >= 1
-# --- caching: second run must not refetch pages; first_seen preserved; budget-skipped jobs aren't marked tried ---
-n0 = len(calls); fetched = []
+# --- enrichment: plain career page read once for scoring only ---
+v = by["Verification Intern"]; assert v["tier"] == "stretch" and "UVM" in v["gaps"] and v["page"] == "read", v
+# --- PRIVACY: no description text anywhere in the published data ---
+blob = __import__("json").dumps(d)
+for text in ["SystemVerilog testbenches", "verify with testbenches", "RTL Design and HDL", "Write RTL in Verilog", "Spreadsheets"]:
+    assert text not in blob, text
+assert by["CPU Design Intern"]["ref"] == {"kind": "greenhouse", "board": "tt", "jid": "1"}
+assert by["ASIC Engineer"]["ref"] == {"kind": "lever", "board": "acme", "jid": "l1"}
+assert "ref" not in by["Digital Logic Engineer"]
+# --- caching: pages are read once; failures are remembered; refresh only after refresh_days ---
+fetched = []
 radar.requests.get = lambda url, **kw: (fetched.append(url), fake_get(url))[1]
-d2, descs2 = radar.run(cfg, d["jobs"], {}, ago(-1), descs)
+d2 = radar.run(cfg, d["jobs"], {}, ago(-1))
 assert not fetched, fetched
-assert {j["id"]: j["first_seen"] for j in d2["jobs"]}[v["id"]] == v["first_seen"]
+b2 = {j["title"]: j for j in d2["jobs"]}
+assert b2["Verification Intern"]["tier"] == "stretch" and b2["Verification Intern"]["gaps"] == v["gaps"]   # score reused
+assert b2["Verification Intern"]["first_seen"] == v["first_seen"]
+radar.run(cfg, d["jobs"], {}, ago(-20)); assert fetched                     # 14+ days later: refreshed
 cfg2 = yaml.safe_load(yaml.safe_dump(cfg)); cfg2["enrich"]["max_per_run"] = 0
-d3, descs3 = radar.run(cfg2, [], {}, TODAY)
-assert v["id"] not in descs3                                       # untried, so retried next run
-pages["careers.example.com/job/77"] = None
+d3 = radar.run(cfg2, [], {}, TODAY)
+assert "page" not in {j["title"]: j for j in d3["jobs"]}["Verification Intern"]   # skipped for budget, so retried next run
 radar.requests.get = lambda url, **kw: Resp("", 500)
-d4, descs4 = radar.run(cfg, [], {}, TODAY)
-assert descs4[v["id"]] == {"d": "", "on": TODAY}                    # failed fetch remembered...
-radar.requests.get = lambda url, **kw: (fetched.append(url), fake_get(url))[1]; fetched.clear()
-radar.run(cfg, [], {}, TODAY, descs4); assert not fetched           # ...and not retried for 7 days
+d4 = radar.run(cfg, [], {}, TODAY)
+f4 = {j["title"]: j for j in d4["jobs"]}["Verification Intern"]; assert f4["page"] == "failed" and f4["page_on"] == TODAY
+fetched.clear(); radar.requests.get = lambda url, **kw: (fetched.append(url), fake_get(url))[1]
+radar.run(cfg, d4["jobs"], {}, ago(-3)); assert not fetched                  # failure remembered for 7 days
+radar.run(cfg, d4["jobs"], {}, ago(-9)); assert fetched                      # then retried
 # --- failed feeds: previous jobs carried, expire after carry_days; keys never leak ---
-radar.requests.get = fake_get; pages["careers.example.com/job/77"] = HTML
+radar.requests.get = fake_get
 prev = d["jobs"]
 ROUTES["boards/tt/jobs"] = RuntimeError("boom app_key=SECRET123")
-d5, _ = radar.run(cfg, prev, {}, ago(-1), descs)
+d5 = radar.run(cfg, prev, {}, ago(-1))
 assert "CPU Design Intern" in {j["title"] for j in d5["jobs"]} and "SECRET123" not in str(d5)
-d6, _ = radar.run(cfg, prev, {}, ago(-30), descs)
+d6 = radar.run(cfg, prev, {}, ago(-30))
 assert not any(j["source"] == "greenhouse:tt" for j in d6["jobs"])
 ROUTES["boards/tt/jobs"] = GH
 # --- filters ---

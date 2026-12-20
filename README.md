@@ -2,7 +2,7 @@
 
 A personal job board that refreshes itself twice a day. It pulls internship listings from many
 sources, keeps only roles from the last 30 days, scores them against your profile, and publishes one
-page where each role has an Apply button and a full description.
+page where each role has an Apply button and a Details view.
 
 Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, with skills you do not have yet listed as gaps),
 **Hardware and PCB** (fits your resume, lower priority), **Applied**.
@@ -24,13 +24,17 @@ The repo is public, so keep your name, phone, and email out of it. Only skill ke
 **Anything you mark as Applied is stored in your browser, not in the repo**, so your application list stays private.
 
 ## Updating from an earlier version
-Replace these files in your repo with the new ones: `radar.py`, `config.yaml`, `site/index.html`, `tests/test_radar.py`, `README.md`, `.github/workflows/update.yml`. Then run the workflow once. Roles you already marked as applied are kept.
+Replace these files in your repo with the new ones: `radar.py`, `config.yaml`, `site/index.html`, `tests/test_radar.py`, `README.md`, `.github/workflows/update.yml`. Then run the workflow once.
+The run deletes `site/descriptions.json` from your repo automatically. Copies of it remain in the repo's earlier commit history; to remove those too,
+delete the repository and create a new one with these files. Roles you already marked as applied are kept.
 
-## Saved descriptions
-Click **Details** on any role to read its description. When you click **Mark applied**, the description is saved
-in your browser along with the role, so it stays readable after the posting closes. On the Applied tab, **Export applied jobs**
-downloads one file with every role and description. Do this now and then as a backup, because browser storage can be cleared
-and does not sync between devices.
+## Job descriptions and privacy
+Descriptions are never written to the website or the repo. The pipeline reads a posting only to score it, then discards the text.
+- **Details** fetches the description from the company's own job board (Greenhouse or Lever) when you click it. Other sources, such as Workday, have none here, so open the posting with Apply.
+- **Mark applied** saves that description in your browser. The Applied tab keeps it after the posting closes.
+- If it could not be fetched, use **Add description** on the Applied tab and paste it in from the posting.
+- **Export applied jobs** downloads one file with every applied role and its description. Do this now and then as a backup, because browser storage can be cleared and does not sync between devices.
+- Your list of applied roles is also only in your browser, not in the repo.
 
 ## Tuning
 Everything lives in `config.yaml`: how many days back to look (`max_age_days`), companies to watch, target terms, and which
