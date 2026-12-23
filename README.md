@@ -9,7 +9,8 @@ Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, wit
 
 ## Where listings come from
 - Simplify's Summer 2027 internship list.
-- Company boards on Greenhouse, Lever, Ashby, SmartRecruiters, and Workday. The ones listed in `config.yaml` are always read.
+- Company boards on Greenhouse, Lever, Ashby, SmartRecruiters, and Workday. The watchlist now includes more chip, electronics,
+  robotics, aerospace, EV, and FPGA/low-latency trading employers; the ones listed in `config.yaml` are read directly.
   In addition, any company with a relevant internship or co-op has its whole supported board read automatically (auto-discovery),
   so coverage grows without you adding anything.
 - Optional: Adzuna job search (free key, see below).
@@ -23,6 +24,8 @@ Tabs: **Strong fit** (matches your resume), **Stretch** (the field you want, wit
 These sources broaden coverage but cannot guarantee every opening. They expose listings made available through published APIs;
 the pipeline does not scrape job-search pages or bypass access controls. They can be turned off individually in `config.yaml`.
 Remotive and Jobicy focus on remote jobs; Arbeitnow includes many European listings. USAJOBS has separate API registration requirements.
+Software-first titles (such as software engineer, backend, and full-stack intern) are filtered out. Roles with explicit hardware signals,
+such as RTL, FPGA, embedded, firmware, verification, or electrical design, remain eligible even when the title also mentions software.
 
 ## One-time setup (about 10 minutes)
 1. On GitHub, create a **public** repository (free GitHub Pages needs a public repo) and upload every file in this folder, keeping the folder structure (including the hidden `.github` folder).
@@ -37,6 +40,10 @@ The repo is public, so keep your name, phone, and email out of it. Only skill ke
 Replace these files in your repo with the new ones: `radar.py`, `config.yaml`, `site/index.html`, `tests/test_radar.py`, `README.md`, `.github/workflows/update.yml`. Then run the workflow once.
 The run deletes `site/descriptions.json` from your repo automatically. Copies of it remain in the repo's earlier commit history; to remove those too,
 delete the repository and create a new one with these files. Roles you already marked as applied are kept.
+
+Workday boards are enabled again and checked in small rotating batches. The fetcher searches for both internships and co-ops, waits between
+pages, honors short `Retry-After` periods, and defers longer rate-limit waits to a later scheduled run. Broad Workday auto-discovery stays off
+to avoid repeatedly hitting many boards when Workday is rate-limiting GitHub Actions.
 
 ## Job descriptions and privacy
 Descriptions are never written to the website or the repo. The pipeline reads a posting only to score it, then discards the text.
@@ -56,15 +63,14 @@ The dashboard lists sources that failed. Auto-discovered boards that cannot be r
 
 Optional: a free Adzuna key (developer.adzuna.com) saved as repo secrets `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` adds a general job-search source.
 
-For more direct employer coverage, add companies to the Greenhouse, Lever, or Ashby lists, and to Workday only when its board is responding.
-Listings from the enabled APIs can also trigger existing ATS board discovery for Greenhouse, Lever, Ashby, and Workday.
+For more direct employer coverage, add companies to the Greenhouse, Lever, Ashby, or SmartRecruiters lists. Workday boards are checked in
+rotating batches from the configured list. Listings from enabled feeds can trigger existing Greenhouse, Lever, Ashby, and SmartRecruiters discovery.
 To use federal listings, request a key from the [USAJOBS developer site](https://developer.usajobs.gov/), then set the two secrets above.
 The API returns open announcements, and the dashboard keeps the official USAJOBS announcement URL as the destination.
 
 ## If Workday shows "429 Too Many Requests"
-That is Workday asking the pipeline to slow down. It now waits and retries, keeps whatever it already read, and stops asking Workday
-after a few refusals in one run; it tries again on the next run, and roles from earlier runs stay on the board meanwhile. The dashboard
-lists these as temporary. If it never succeeds (Workday may refuse GitHub's servers entirely), set `workday_enabled: false` in `config.yaml`.
+That is Workday asking the pipeline to slow down. It now waits and retries short delays, defers longer waits, keeps any partial results,
+and rotates through configured boards. If Workday keeps refusing GitHub's servers, set `workday_enabled: false` in `config.yaml`.
 
 ## Notes
 - Roles that stay open longer than the window disappear from the board. Raise `max_age_days` to see them.

@@ -3,6 +3,7 @@
 write site/jobs.json. Job descriptions are used for scoring only and are never published."""
 import hashlib, html, json, os, re, sys, time
 from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -60,7 +61,19 @@ def get_json(url, params=None, headers=None, body=None, tries=3):
                 ra = str(r.headers.get("Retry-After", ""))
                 err = requests.HTTPError(f"429 Too Many Requests for url: {url}", response=r)
                 if attempt < tries - 1:
-                    time.sleep(min(60, int(ra) if ra.isdigit() else 10 * 2 ** attempt))
+                    if ra.isdigit():
+                        wait = int(ra)
+                    elif ra:
+                        try:
+                            wait = max(0, int((parsedate_to_datetime(ra) - datetime.now(timezone.utc)).total_seconds()))
+                        except (TypeError, ValueError, OverflowError):
+                            wait = 10 * 2 ** attempt
+                    else:
+                        wait = 10 * 2 ** attempt
+                    if wait > 60:
+                        err = requests.HTTPError(f"429 Too Many Requests; retry deferred to next scheduled run (Retry-After {wait}s)", response=r)
+                        break
+                    time.sleep(wait)
                 continue
             r.raise_for_status()
             return r.json()
@@ -235,7 +248,7 @@ def usajobs(queries, api_key, email, max_pages=3):
     return jobs
 
 
-def workday(host, site, name, queries=("intern", "internship"), max_pages=8):
+def workday(host, site, name, queries=("intern", "co-op"), max_pages=4):
     """Returns (jobs, error). Pages already read are kept even if a later page is refused."""
     if RL["workday"] >= 3:
         raise RuntimeError("skipped: Workday is rate-limiting this run, will retry next run")
@@ -362,8 +375,16 @@ def tasks(cfg, env):
     for kind, fn in FETCH.items():
         for slug, name in (s.get(kind) or {}).items():
             yield f"{kind}:{slug}", (lambda fn=fn, slug=slug, name=name: fn(slug, name))
-    for name, w in ((s.get("workday") or {}) if s.get("workday_enabled", True) else {}).items():
-        yield f"workday:{w['host'].split('.')[0]}/{w['site']}", (lambda w=w, name=name: workday(w["host"], w["site"], name))
+    workday_items = list((s.get("workday") or {}).items()) if s.get("workday_enabled", True) else []
+    batch = min(len(workday_items), max(1, int(s.get("workday_max_boards_per_run", 2)))) if workday_items else 0
+    if batch and batch < len(workday_items):
+        slot = int(datetime.now(timezone.utc).timestamp() // 43200)
+        start = (slot * batch) % len(workday_items)
+        workday_items = (workday_items[start:] + workday_items[:start])[:batch]
+    for name, w in workday_items:
+        queries = tuple(s.get("workday_queries", ["intern", "co-op"]))
+        pages = int(s.get("workday_max_pages", 4))
+        yield f"workday:{w['host'].split('.')[0]}/{w['site']}", (lambda w=w, name=name, queries=queries, pages=pages: workday(w["host"], w["site"], name, queries, pages))
     aid, key = env.get("ADZUNA_APP_ID"), env.get("ADZUNA_APP_KEY")
     if aid and key and s.get("adzuna_queries"):
         yield "adzuna", lambda: adzuna(s["adzuna_queries"], aid, key)
@@ -420,6 +441,8 @@ def dedupe(jobs):
 def keep(j, cfg):
     f, t = cfg["filters"], j["title"]
     if not (j["intern"] or rx(f["intern_title"]).search(t)) or rx(f["exclude_title"]).search(t):
+        return False
+    if rx(f.get("software_title", r"(?!)")).search(t) and not rx(f.get("hardware_title", r"(?!)")).search(t):
         return False
     if j["degrees"] and not any("bachelor" in d.lower() for d in j["degrees"]):
         return False
@@ -498,6 +521,8 @@ def discover(items, cfg, known):
     for key in sorted(cnt, key=lambda k: -cnt[k])[:cfg["sources"].get("discover_max_boards", 100)]:
         kind, a = info[key]
         if kind == "workday" and not cfg["sources"].get("workday_enabled", True):
+            continue
+        if kind == "workday" and not cfg["sources"].get("workday_discovery_enabled", False):
             continue
         if kind == "workday":
             yield key, (lambda a=a: workday(*a))
