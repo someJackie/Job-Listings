@@ -61,6 +61,17 @@ details{margin-top:28px;color:var(--mute);font-size:.9rem}
 <p class="empty" id="empty" hidden></p>
 <p><button class="link" id="restore" hidden></button></p>
 <details id="health" hidden><summary id="healthSum"></summary><ul id="healthList"></ul></details>
+<details><summary>Additional company career pages</summary>
+<p>These pages can be checked directly. Relevant links found through the internship feed also appear in the radar.</p>
+<ul>
+  <li><a href="https://careers.rivian.com/careers-home/jobs">Rivian</a></li>
+  <li><a href="https://careers.arm.com/en/search-jobs">Arm</a></li>
+  <li><a href="https://groq.com/careers/">Groq</a></li>
+  <li><a href="https://careers.dexcom.com/careers">Dexcom</a></li>
+  <li><a href="https://www.hudsonrivertrading.com/careers/">Hudson River Trading</a></li>
+  <li><a href="https://www.citadelsecurities.com/careers/open-opportunities/">Citadel Securities</a></li>
+  <li><a href="https://search-careers.gm.com/en/teams/autonomy/">GM autonomy careers</a></li>
+</ul></details>
 </main>
 <script>
 const TABS=[["strong","Strong fit"],["stretch","Stretch"],["adjacent","Hardware and PCB"],["applied","Applied"]];
@@ -180,7 +191,7 @@ fetch("jobs.json?t="+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).the
   let moved=false;   // older versions saved applied jobs as a bare flag; upgrade them to full records
   for(const[id,v]of Object.entries(applied))if(typeof v!=="object"){const j=d.jobs.find(x=>x.id===id);if(j)applied[id]={...snap(j),applied_on:"",desc:""};else delete applied[id];moved=true}
   if(moved)store.set("applied",applied);
-  const bad=d.sources.filter(s=>!s.ok&&!s.auto&&!s.transient),temp=d.sources.filter(s=>!s.ok&&s.transient),auto=d.sources.filter(s=>!s.ok&&s.auto&&!s.transient);
+  const bad=d.sources.filter(s=>!s.ok&&!s.auto&&!s.transient),temp=d.sources.filter(s=>!s.ok&&s.transient&&!s.deferred),auto=d.sources.filter(s=>!s.ok&&s.auto&&!s.transient);
   $("sub").textContent="Updated "+ago(d.generated_at)+". "+d.jobs.length+" roles from the last "+(d.window_days||30)+" days, from "+d.sources.filter(s=>s.ok).length+" sources.";
   if(bad.length||temp.length||auto.length){$("health").hidden=false;
     const pl=(n,w)=>n+" "+w+(n>1?"s":"");

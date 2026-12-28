@@ -39,40 +39,34 @@ sources:
     tenstorrentuniversity: Tenstorrent
     andurilindustries: Anduril
     spacex: SpaceX
-    rivianautomotive: Rivian
     redwoodmaterials: Redwood Materials
-    bostondynamics: Boston Dynamics
-    zipline: Zipline
-    blueorigin: Blue Origin
-    relativityspace: Relativity Space
-    hudsonrivertrading: Hudson River Trading
+    flyzipline: Zipline
+    relativity: Relativity Space
     jumptrading: Jump Trading
-    citadelsecurities: Citadel Securities
-    drw: DRW
+    drweng: DRW
+    drwuniversityjobs: DRW
     imc: IMC Trading
-    arm: Arm
-    cerebrassystems: Cerebras
-    groq: Groq
     sambanovasystems: SambaNova
-    skydio: Skydio
-    sonos: Sonos
-    bose: Bose
-    insuletcorp: Insulet
-    dexcom: Dexcom
     asteraearlycareer2026: Astera Labs   # early-career board; the name changes each year
     asteralabs: Astera Labs
     lightmatter: Lightmatter
     neuralink: Neuralink
   lever:
-    getcruise: Cruise
     waabi: Waabi
-  ashby: {}
+  ashby:
+    cerebras: Cerebras
+    skydio: Skydio
+    rivianvw.tech: Rivian and Volkswagen Group Technologies
+  # Rivian, Arm, Groq, Dexcom, Hudson River Trading, Citadel Securities and Cruise
+  # do not have a verified supported board token here. Relevant Simplify links are
+  # still included and supported boards are discovered from those links.
   smartrecruiters: {}  # public Posting API boards can also be discovered from supported source links
   # Workday boards (most large chip companies). host and site come from the careers URL:
   #   https://<host>/<site>/...   e.g. https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
   workday_enabled: true
   workday_max_boards_per_run: 2  # rotate through configured boards across the twice-daily runs
-  workday_max_pages: 4
+  workday_max_pages: 2
+  workday_cooldown_hours: 24
   workday_queries: [intern, co-op]
   workday_discovery_enabled: false # avoid broad Workday discovery while individual boards are rate-limited
   workday:
@@ -82,6 +76,11 @@ sources:
     Marvell: {host: marvell.wd1.myworkdayjobs.com, site: MarvellCareers}
     Analog Devices: {host: analogdevices.wd1.myworkdayjobs.com, site: External}
     Applied Materials: {host: amat.wd1.myworkdayjobs.com, site: External}
+    Boston Dynamics: {host: bostondynamics.wd1.myworkdayjobs.com, site: Boston_Dynamics}
+    Blue Origin: {host: blueorigin.wd5.myworkdayjobs.com, site: blueorigin}
+    Bose: {host: boseallaboutme.wd503.myworkdayjobs.com, site: Bose_Careers}
+    Insulet: {host: insulet.wd5.myworkdayjobs.com, site: insuletcareers}
+    Sonos: {host: sonos.wd1.myworkdayjobs.com, site: Sonos}
   # Optional: Adzuna job search API (free key at developer.adzuna.com). Add the repo secrets
   # ADZUNA_APP_ID and ADZUNA_APP_KEY to turn this on.
   adzuna_queries: ["FPGA intern", "ASIC design intern", "RTL design intern", "digital design intern",

@@ -20,6 +20,8 @@ BASE = {"strong": 100, "stretch": 50, "adjacent": 0}
 PAUSE = 0.2     # seconds between requests
 WD_PAUSE = 1.5  # Workday is stricter: seconds between its pages
 RL = {"workday": 0}  # consecutive Workday boards that were rate limited this run
+WD_COOLDOWN = {}  # host -> earliest time to request again
+WD_NEXT_REQUEST = {}  # host -> earliest monotonic time for the next request
 BOARDS = [
     ("greenhouse", re.compile(r"https?://(?:job-boards|boards)\.greenhouse\.io/(?!embed)([\w-]+)", re.I)),
     ("lever", re.compile(r"https?://jobs\.lever\.co/([\w.-]+)", re.I)),
@@ -248,6 +250,34 @@ def usajobs(queries, api_key, email, max_pages=3):
     return jobs
 
 
+def workday_json(host, url, **kwargs):
+    if WD_COOLDOWN.get(host, 0) > time.time():
+        raise RuntimeError("skipped: Workday cooldown is active")
+    wait = WD_NEXT_REQUEST.get(host, 0) - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    try:
+        return get_json(url, tries=1, **kwargs)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 429:
+            ra = str(e.response.headers.get("Retry-After", ""))
+            wait = 0
+            if ra.isdigit():
+                wait = int(ra)
+            elif ra:
+                try:
+                    wait = max(0, (parsedate_to_datetime(ra) - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            WD_COOLDOWN[host] = time.time() + max(wait, WD_COOLDOWN_SECONDS)
+        raise
+    finally:
+        WD_NEXT_REQUEST[host] = time.monotonic() + WD_PAUSE
+
+
+WD_COOLDOWN_SECONDS = 24 * 3600
+
+
 def workday(host, site, name, queries=("intern", "co-op"), max_pages=4):
     """Returns (jobs, error). Pages already read are kept even if a later page is refused."""
     if RL["workday"] >= 3:
@@ -258,7 +288,7 @@ def workday(host, site, name, queries=("intern", "co-op"), max_pages=4):
     try:
         for q in queries:
             for page in range(max_pages):
-                d = get_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": q})
+                d = workday_json(host, f"{base}/jobs", body={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": q})
                 posts = d.get("jobPostings") or []
                 for p in posts:
                     path = p.get("externalPath")
@@ -270,7 +300,6 @@ def workday(host, site, name, queries=("intern", "co-op"), max_pages=4):
                                    detail={"kind": "workday", "api": f"{base}{path}"}))
                 if len(posts) < 20:
                     break
-                time.sleep(WD_PAUSE)
         RL["workday"] = 0
     except Exception as e:
         if "429" in str(e):
@@ -368,7 +397,7 @@ def jobicy(max_pages=5):
 FETCH = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
 
 
-def tasks(cfg, env):
+def tasks(cfg, env, prior_sources=()):
     s = cfg["sources"]
     if s.get("simplify"):
         yield "simplify", lambda: simplify(s["simplify_urls"])
@@ -376,11 +405,13 @@ def tasks(cfg, env):
         for slug, name in (s.get(kind) or {}).items():
             yield f"{kind}:{slug}", (lambda fn=fn, slug=slug, name=name: fn(slug, name))
     workday_items = list((s.get("workday") or {}).items()) if s.get("workday_enabled", True) else []
-    batch = min(len(workday_items), max(1, int(s.get("workday_max_boards_per_run", 2)))) if workday_items else 0
-    if batch and batch < len(workday_items):
-        slot = int(datetime.now(timezone.utc).timestamp() // 43200)
-        start = (slot * batch) % len(workday_items)
-        workday_items = (workday_items[start:] + workday_items[:start])[:batch]
+    prior = {p["key"]: p for p in prior_sources}
+    now = time.time()
+    workday_items = [(name, w) for name, w in workday_items
+                     if prior.get(f"workday:{w['host'].split('.')[0]}/{w['site']}", {}).get("retry_at", 0) <= now]
+    workday_items.sort(key=lambda item: prior.get(
+        f"workday:{item[1]['host'].split('.')[0]}/{item[1]['site']}", {}).get("checked_at", 0))
+    workday_items = workday_items[:max(1, int(s.get("workday_max_boards_per_run", 2)))]
     for name, w in workday_items:
         queries = tuple(s.get("workday_queries", ["intern", "co-op"]))
         pages = int(s.get("workday_max_pages", 4))
@@ -510,6 +541,7 @@ def discover(items, cfg, known):
             m = WD.match(j["url"])
             if not m:
                 continue
+            kind = "workday"
             key = f"workday:{m.group(1).split('.')[0]}/{m.group(2)}"
             info_ = ("workday", (m.group(1), m.group(2), j["company"]))
         if it["sc"]["tier"] == "adjacent" and kind != "smartrecruiters":
@@ -566,7 +598,8 @@ def fetch_detail(j):
     if d["kind"] == "workday":
         if RL["workday"] >= 3:
             return ""
-        return rich((get_json(d["api"]).get("jobPostingInfo") or {}).get("jobDescription"))[:10000]
+        host = urlsplit(d["api"]).netloc
+        return rich((workday_json(host, d["api"]).get("jobPostingInfo") or {}).get("jobDescription"))[:10000]
     if d["kind"] == "smartrecruiters":
         post = get_json(d["api"])
         sections = ((post.get("jobAd") or {}).get("sections") or {})
@@ -617,19 +650,48 @@ def enrich(items, old, cfg, today):
         time.sleep(PAUSE)
 
 
-def run(cfg, prev, env, today=None):
+def run(cfg, prev, env, today=None, prior_sources=()):
+    global WD_COOLDOWN_SECONDS
     today = today or datetime.now(timezone.utc).date().isoformat()
     old, first_run = {p["id"]: p for p in prev}, not prev
     deadline = time.time() + cfg.get("max_runtime_minutes", 25) * 60
     RL["workday"] = 0
+    WD_COOLDOWN_SECONDS = max(1, cfg["sources"].get("workday_cooldown_hours", 24)) * 3600
+    WD_COOLDOWN.clear()
+    WD_NEXT_REQUEST.clear()
+    prior = {s["key"]: s for s in prior_sources}
+    boards = {f"workday:{w['host'].split('.')[0]}/{w['site']}": w["host"]
+              for w in (cfg["sources"].get("workday") or {}).values()}
+    for key, host in boards.items():
+        if key in prior and "429" in (prior[key].get("error") or "") and not prior[key].get("retry_at"):
+            prior[key]["retry_at"] = time.time() + WD_COOLDOWN_SECONDS
+        if prior.get(key, {}).get("retry_at", 0) > time.time():
+            WD_COOLDOWN[host] = prior[key]["retry_at"]
     raw, status, failed = [], [], []
-    gather(tasks(cfg, env), raw, status, failed, deadline)
+    gather(tasks(cfg, env, prior.values()), raw, status, failed, deadline)
     if cfg["sources"].get("discover"):
         known = {s["key"].lower() for s in status}
         found = prefilter(raw, cfg, today, old, first_run, use_age=False)
         gather(discover(found, cfg, known), raw, status, failed, deadline, auto=True)
     items = prefilter(raw, cfg, today, old, first_run)
     enrich(items, old, cfg, today)
+    if cfg["sources"].get("workday_enabled", True):
+        checked = {s["key"] for s in status}
+        for key, host in boards.items():
+            if key not in checked:
+                status.append({"key": key, "ok": False, "fetched": 0, "auto": False,
+                               "transient": True, "deferred": True,
+                               "error": "skipped: waiting for the next scheduled check",
+                               "checked_at": prior.get(key, {}).get("checked_at", 0),
+                               "retry_at": prior.get(key, {}).get("retry_at", 0)})
+                failed.append(key)
+        for s in status:
+            key = s["key"]
+            if key in boards:
+                if not s.get("deferred"):
+                    s["checked_at"] = time.time()
+                if boards[key] in WD_COOLDOWN:
+                    s["retry_at"] = WD_COOLDOWN[boards[key]]
     out = []
     for it in items:
         j = it["j"]
@@ -663,13 +725,13 @@ def load(path, default):
 
 def main():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
-    prev = load(OUT, {}).get("jobs", [])
-    data = run(cfg, prev, os.environ)
+    previous = load(OUT, {})
+    data = run(cfg, previous.get("jobs", []), os.environ, prior_sources=previous.get("sources", []))
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(data, separators=(",", ":")))
     srcs = data["sources"]
     bad = [s for s in srcs if not s["ok"] and not s["auto"] and not s["transient"]]
-    temp = [s for s in srcs if not s["ok"] and s["transient"]]
+    temp = [s for s in srcs if not s["ok"] and s["transient"] and not s.get("deferred")]
     auto_bad = [s for s in srcs if not s["ok"] and s["auto"] and not s["transient"]]
     print(f"{len(data['jobs'])} jobs {data['counts']}; {sum(s['ok'] for s in srcs)} of {len(srcs)} sources ok "
           f"({sum(s['auto'] for s in srcs)} auto-discovered)")
