@@ -134,6 +134,48 @@ def seasons(text, body=False):
     return found
 
 
+def season_signals(text, posted="", body=False, year_hint=""):
+    """Read season names and years, including combined terms such as Summer/Fall 2027."""
+    text = str(text or "")
+    text = re.sub(r"\b(summer|fall|autumn|spring|winter)\s*[/&]\s*(summer|fall|autumn|spring|winter)\s+(20\d\d)\b",
+                  r"\1 \3/\2 \3", text, flags=re.I)
+    pattern = r"(?:(20\d\d)\s+)?\b(summer|fall|autumn|spring|winter)\b(?:\s+(20\d\d))?"
+    years = set(re.findall(r"\b20\d\d\b", text)) if not body else set()
+    result = set()
+    for m in re.finditer(pattern, text, re.I):
+        if body and not re.search(r"intern\w*|co-?op|term|session|program|cohort",
+                                  text[max(0, m.start() - 40):m.end() + 45], re.I):
+            continue
+        season = m.group(2).lower().replace("autumn", "fall")
+        year = m.group(1) or m.group(3) or (next(iter(years)) if len(years) == 1 else "") or year_hint
+        if not year and re.match(r"^20\d\d-\d\d", posted or ""):
+            year = str(int(posted[:4]) + (1 if int(posted[5:7]) >= 7 else 0))
+        result.add(f"{season} {year}".strip())
+    return result
+
+
+def job_seasons(j):
+    title = j.get("title") or ""
+    years = set(re.findall(r"\b20\d\d\b", title))
+    title_year = next(iter(years)) if len(years) == 1 else ""
+    found = season_signals(title, j.get("posted", ""))
+    for term in j.get("terms") or []:
+        value = f"{term} {title_year}" if title_year and not re.search(r"\b20\d\d\b", term) else term
+        found |= season_signals(value, j.get("posted", ""))
+    found |= season_signals((j.get("text") or "")[:3000], j.get("posted", ""), body=True, year_hint=title_year)
+    return found | set(j.get("season_evidence") or [])
+
+
+def allowed_seasons(cfg):
+    return {x.lower().replace("autumn", "fall") for x in cfg["filters"]["terms"]}
+
+
+def seasons_ok(j, cfg):
+    allowed = allowed_seasons(cfg)
+    without_year = {term.split()[0] for term in allowed}
+    return all(term in allowed or term in without_year for term in job_seasons(j))
+
+
 def _today():
     return datetime.now(timezone.utc).date()
 
@@ -328,6 +370,77 @@ def simplify(urls):
                  l.get("category"), l.get("degrees"), l.get("terms"), intern=True, detail={"kind": "html"})
 
 
+def vansh_internships():
+    """Read the MIT licensed community feed without following its short links."""
+    rows = get_json("https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json")
+    for j in rows:
+        if not j.get("active", True) or not j.get("is_visible", True):
+            continue
+        yield mk("vanshb03", j.get("company_name"), j.get("title"), j.get("url"),
+                 j.get("locations") or [], posted=day(j.get("date_posted")), jid=j.get("id"),
+                 terms=[j["season"]] if j.get("season") else [], intern=True)
+
+
+def remoteok():
+    """Remote OK requires a visible source name and a followed link to each original post."""
+    rows = get_json("https://remoteok.com/api", tries=1)
+    for j in rows:
+        if not j.get("position") or not (j.get("url") or "").lower().startswith("https://remoteok.com/remote-jobs/"):
+            continue
+        yield mk("remoteok", j.get("company"), j.get("position"), j.get("url"),
+                 [j.get("location")], j.get("description"), day(j.get("epoch")), j.get("id"),
+                 ", ".join(j.get("tags") or []))
+
+
+def himalayas(queries, pages=2, max_checks=30, api_key=""):
+    """Search the public API and check matching jobs individually before publishing."""
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    jobs, seen, checks = [], set(), 0
+    try:
+        for q in queries:
+            for page in range(1, pages + 1):
+                data = get_json("https://himalayas.app/jobs/api/search",
+                                {"q": q, "country": "US", "page": page, "limit": 20}, headers=headers, tries=1)
+                rows = data.get("jobs") or []
+                for j in rows:
+                    guid, link = j.get("guid") or "", j.get("applicationLink") or ""
+                    if not guid or guid in seen or not re.search(r"intern|co-?op", j.get("title") or "", re.I):
+                        continue
+                    seen.add(guid)
+                    parts = urlsplit(guid)
+                    path = re.fullmatch(r"/companies/([\w-]+)/jobs/([\w-]+)/?", parts.path)
+                    if parts.hostname != "himalayas.app" or not path or not link.startswith("https://himalayas.app/"):
+                        continue
+                    if checks >= max_checks:
+                        return jobs, None
+                    checks += 1
+                    time.sleep(1.5)
+                    try:
+                        detail = get_json(f"https://himalayas.app/jobs/api/companies/{path[1]}/jobs/{path[2]}",
+                                          headers=headers, tries=1).get("job") or {}
+                    except LookupError:
+                        continue
+                    except requests.HTTPError as e:
+                        if e.response is not None and e.response.status_code == 410:
+                            continue
+                        raise
+                    if not detail:
+                        continue
+                    j = detail
+                    if isinstance(j.get("expiryDate"), (int, float)) and j["expiryDate"] < time.time():
+                        continue
+                    jobs.append(mk("himalayas", j.get("companyName"), j.get("title"), link,
+                                   j.get("locationRestrictions") or ["Remote"], j.get("description"),
+                                   day(j.get("pubDate")), guid, ", ".join(j.get("categories") or []),
+                                   intern=j.get("employmentType") == "Intern"))
+                if not rows:
+                    break
+                time.sleep(1.5)
+    except Exception as e:
+        return jobs, safe_err(e)
+    return jobs, None
+
+
 def adzuna(queries, app_id, app_key):
     jobs, errs = [], []
     for q in queries:
@@ -401,10 +514,18 @@ def tasks(cfg, env, prior_sources=()):
     s = cfg["sources"]
     if s.get("simplify"):
         yield "simplify", lambda: simplify(s["simplify_urls"])
+    if s.get("vansh_internships"):
+        yield "vanshb03", vansh_internships
+    if s.get("remoteok"):
+        yield "remoteok", remoteok
+    if s.get("himalayas"):
+        yield "himalayas", lambda: himalayas(s.get("himalayas_queries", ["hardware", "electrical", "FPGA", "ASIC", "semiconductor", "embedded"]),
+                                              s.get("himalayas_pages", 2), s.get("himalayas_max_checks", 30),
+                                              env.get("HIMALAYAS_API_KEY", ""))
     for kind, fn in FETCH.items():
         for slug, name in (s.get(kind) or {}).items():
             yield f"{kind}:{slug}", (lambda fn=fn, slug=slug, name=name: fn(slug, name))
-    workday_items = list((s.get("workday") or {}).items()) if s.get("workday_enabled", True) else []
+    workday_items = list((s.get("workday") or {}).items()) if s.get("workday_enabled", False) else []
     prior = {p["key"]: p for p in prior_sources}
     now = time.time()
     workday_items = [(name, w) for name, w in workday_items
@@ -469,22 +590,22 @@ def dedupe(jobs):
     return out
 
 
+def software_excluded(title, cfg):
+    f = cfg["filters"]
+    return bool(rx(f.get("software_title", r"(?!)")).search(title)
+                and not rx(f.get("hardware_title", r"(?!)")).search(title))
+
+
 def keep(j, cfg):
     f, t = cfg["filters"], j["title"]
     if not (j["intern"] or rx(f["intern_title"]).search(t)) or rx(f["exclude_title"]).search(t):
         return False
-    if rx(f.get("software_title", r"(?!)")).search(t) and not rx(f.get("hardware_title", r"(?!)")).search(t):
+    if software_excluded(t, cfg):
         return False
     if j["degrees"] and not any("bachelor" in d.lower() for d in j["degrees"]):
         return False
-    allowed = {x.lower() for x in f["terms"]}
-    if j["terms"]:
-        if not allowed & {x.lower() for x in j["terms"]}:
-            return False
-    else:
-        seen = seasons(t) | seasons(j["text"][:3000], body=True)
-        if seen and not allowed & seen:
-            return False
+    if not seasons_ok(j, cfg):
+        return False
     excl = r"\b(" + "|".join(re.escape(w) for w in f["exclude_locations"]) + r")\b"
     return not j["locations"] or any(not rx(excl).search(l) for l in j["locations"])
 
@@ -552,7 +673,7 @@ def discover(items, cfg, known):
         info[key] = info_
     for key in sorted(cnt, key=lambda k: -cnt[k])[:cfg["sources"].get("discover_max_boards", 100)]:
         kind, a = info[key]
-        if kind == "workday" and not cfg["sources"].get("workday_enabled", True):
+        if kind == "workday" and not cfg["sources"].get("workday_enabled", False):
             continue
         if kind == "workday" and not cfg["sources"].get("workday_discovery_enabled", False):
             continue
@@ -626,9 +747,12 @@ def enrich(items, old, cfg, today):
         j = it["j"]
         if j["text"] or not j["detail"]:
             continue
+        if j["detail"]["kind"] == "html" and not e.get("allow_html", False):
+            continue
         p = old.get(j["id"]) or {}
         if p.get("page") == "read":
             it["reuse"] = p
+            j["season_evidence"] = p.get("season_evidence", [])
             if p.get("page_on", "") >= refresh:
                 continue
         elif p.get("page") == "failed" and p.get("page_on", "") >= retry:
@@ -643,6 +767,7 @@ def enrich(items, old, cfg, today):
             text = ""
         if text:
             j["desc"], j["text"] = text, collapse(text)[:8000]
+            j.pop("season_evidence", None)
             it["page"], it["page_on"] = "read", today
             it.pop("reuse", None)
         elif "reuse" not in it:
@@ -675,7 +800,8 @@ def run(cfg, prev, env, today=None, prior_sources=()):
         gather(discover(found, cfg, known), raw, status, failed, deadline, auto=True)
     items = prefilter(raw, cfg, today, old, first_run)
     enrich(items, old, cfg, today)
-    if cfg["sources"].get("workday_enabled", True):
+    items = [it for it in items if keep(it["j"], cfg)]
+    if cfg["sources"].get("workday_enabled", False):
         checked = {s["key"] for s in status}
         for key, host in boards.items():
             if key not in checked:
@@ -703,12 +829,14 @@ def run(cfg, prev, env, today=None, prior_sources=()):
             page = {"page": it["page"], "page_on": it["page_on"]} if "page" in it else {}
         out.append({k: j[k] for k in ("id", "source", "company", "title", "url", "locations", "posted")}
                    | ({"ref": j["ref"]} if j["ref"] else {}) | sc | page
+                   | {"season_evidence": sorted(job_seasons(j))}
                    | {"first_seen": it["first"], "last_seen": today})
     ids = {o["id"] for o in out}
     delta = timedelta(days=cfg["filters"].get("max_age_days", 30))
     oldest = (date.fromisoformat(today) - delta).isoformat()
     cutoff = (date.fromisoformat(today) - timedelta(days=cfg.get("carry_days", 7))).isoformat()
     out += [p for p in prev if p["source"] in failed and p["id"] not in ids and p.get("last_seen", "") >= cutoff
+            and seasons_ok(p, cfg) and not software_excluded(p["title"], cfg)
             and (p.get("posted") or p["first_seen"]) >= oldest]
     out.sort(key=lambda o: (-o["score"], o["company"].lower(), o["title"]))
     counts = {t: sum(o["tier"] == t for o in out) for t in BASE}

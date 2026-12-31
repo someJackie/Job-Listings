@@ -2,12 +2,12 @@
 
 filters:
   max_age_days: 30                # only roles posted (or first seen, if undated) in the last N days
-  terms: ["Summer 2027", "Spring 2027", "Fall 2027", "Autumn 2027"] # target internship/co-op terms
+  terms: ["Summer 2027", "Fall 2027", "Autumn 2027"] # target internship/co-op terms
   intern_title: '\b(intern|interns|internships?|co-?ops?|apprentice(ship)?s?)\b'
   exclude_title: '(?<!\w)(senior|sr\.?|staff|principal|manager|director|ph\.?d|master|msc|mba|new grad|new college grad|postdoc|high school)(?!\w)'
-  # Exclude software-first roles unless the title also signals hardware work.
-  software_title: '\b(software (engineer|engineering|developer|development)|backend|back[- ]end|frontend|front[- ]end|full[- ]stack|web developer|mobile (app|software)|application developer|data engineer|machine learning engineer|AI engineer|game developer)\b'
-  hardware_title: '\b(hardware|electrical|electronics?|embedded|firmware|pcb|asic|fpga|rtl|verilog|vhdl|circuit|vlsi|physical design|dft|design verification|silicon validation|chip|soc|microarchitecture|computer architecture|logic design|digital design|bring-?up|avionics|rf)\b'
+  # Exclude software titles unless they also name a hardware specialty.
+  software_title: '\b(software[- ]+(engineer(?:ing|s)?|develop(?:er|ment|ing)?|dev|intern(?:ship)?|sde)|swe|sde|backend|back[- ]end|frontend|front[- ]end|full[- ]stack|web developer|mobile (app|software)|application developer|data engineer|machine learning engineer|AI engineer|game developer)\b'
+  hardware_title: '\b(hardware|electrical|electronics?|embedded|firmware|pcb|asic|fpga|rtl|verilog|vhdl|circuit|vlsi|physical design|dft|design verification|silicon|chip|soc|microarchitecture|computer architecture|logic design|digital design|bring-?up|avionics|rf)\b'
   # A job is dropped only if ALL its locations match one of these words.
   exclude_locations: [India, China, Taiwan, Singapore, Japan, Korea, Vietnam, Malaysia, Philippines,
     Israel, Germany, France, Spain, Poland, Netherlands, Ireland, "United Kingdom", UK, Canada,
@@ -16,12 +16,16 @@ filters:
 carry_days: 7                     # keep a feed's last-known jobs this long if it is temporarily down
 max_runtime_minutes: 25           # stop starting new feeds after this long (jobs already found are kept)
 
-# Roles with no description (the Simplify list) get their posting page read once, so they can be
-# scored properly. The text is used for scoring only and is never saved or published.
-enrich: {max_per_run: 80, time_budget_seconds: 420, retry_days: 7, refresh_days: 14}
+# Supported API descriptions can be used for scoring. Fetching arbitrary HTML pages is disabled.
+# Description text is never saved or published.
+enrich: {max_per_run: 80, time_budget_seconds: 420, retry_days: 7, refresh_days: 14, allow_html: false}
 
 sources:
   simplify: true   # Simplify's Summer 2027 internship list (includes a hardware category)
+  vansh_internships: true  # MIT-licensed Summer 2027 internship feed
+  himalayas: true
+  himalayas_pages: 3
+  remoteok: true
   simplify_urls:
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
     - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/main/.github/scripts/listings.json
@@ -30,13 +34,20 @@ sources:
   # board, that company's entire board is read too. Boards found this way that cannot be read are
   # listed separately on the dashboard and need no action.
   discover: true
-  discover_max_boards: 100
+  discover_max_boards: 200
 
   # Company career boards you want watched no matter what. Format:  token: Display Name
   # The token is the last part of the board URL, e.g. boards.greenhouse.io/<token>,
   # jobs.lever.co/<token>, jobs.ashbyhq.com/<token>.
   greenhouse:
     tenstorrentuniversity: Tenstorrent
+    ambiqmicroinc: Ambiq
+    figureai: Figure
+    planetlabs: Planet Labs
+    rocketlab: Rocket Lab
+    skhynixmemorysolutionsamericainc: SK hynix
+    systemstechnologyresearch: STR
+    verkada: Verkada
     andurilindustries: Anduril
     spacex: SpaceX
     redwoodmaterials: Redwood Materials
@@ -53,17 +64,24 @@ sources:
     neuralink: Neuralink
   lever:
     waabi: Waabi
+    brightmachines: Bright Machines
+    xcimer: Xcimer Energy
   ashby:
     cerebras: Cerebras
     skydio: Skydio
     rivianvw.tech: Rivian and Volkswagen Group Technologies
+    apex-technology-inc: Apex Space
+    base-power: Base Power
+    cobot: Collaborative Robotics
+    iceye: ICEYE
   # Rivian, Arm, Groq, Dexcom, Hudson River Trading, Citadel Securities and Cruise
   # do not have a verified supported board token here. Relevant Simplify links are
   # still included and supported boards are discovered from those links.
-  smartrecruiters: {}  # public Posting API boards can also be discovered from supported source links
+  smartrecruiters:
+    WesternDigital: Western Digital
   # Workday boards (most large chip companies). host and site come from the careers URL:
   #   https://<host>/<site>/...   e.g. https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
-  workday_enabled: true
+  workday_enabled: false # enable only with authorization for the employer's Workday integration
   workday_max_boards_per_run: 2  # rotate through configured boards across the twice-daily runs
   workday_max_pages: 2
   workday_cooldown_hours: 24
